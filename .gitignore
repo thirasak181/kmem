@@ -9,3 +9,14 @@ build/
 *.db-wal
 *.db-shm
 .DS_Store
+uv.lock
+AUDIT_REPORT.md
+docs/superpowers/
+models/
+*.onnx
+*.onnx_data
+*.bin
+*.safetensors
+*.gguf
+*.pt
+*.pth

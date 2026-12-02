@@ -15,9 +15,21 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def compute_content_hash(summary: str, content: str | None, tags: list[str]) -> str:
+def compute_content_hash(
+    summary: str,
+    content: str | None,
+    tags: list[str],
+    kind: str | None = None,
+    file_path: str | None = None,
+) -> str:
     canonical = json.dumps(
-        {"summary": summary, "content": content or "", "tags": tags},
+        {
+            "kind": kind or "",
+            "summary": summary,
+            "content": content or "",
+            "file_path": file_path or "",
+            "tags": tags,
+        },
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
@@ -129,7 +141,13 @@ class KnowledgeStore:
         parent = "/".join(parts[:-1])
         depth = len(parts)
         now = _utc_now()
-        content_hash = compute_content_hash(clean_summary, content, norm_tags)
+        content_hash = compute_content_hash(
+            clean_summary,
+            content,
+            norm_tags,
+            kind=kind,
+            file_path=file_path,
+        )
         tags_json = json.dumps(norm_tags, ensure_ascii=False)
         tags_text = " ".join(norm_tags)
 

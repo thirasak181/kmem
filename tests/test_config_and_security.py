@@ -48,8 +48,9 @@ def test_save_and_reload_config_permissions(tmp_path: Path) -> None:
 
     save_config(cfg, config_path=cfg_file)
 
-    assert stat.S_IMODE(cfg_dir.stat().st_mode) == 0o700
-    assert stat.S_IMODE(cfg_file.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(cfg_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(cfg_file.stat().st_mode) == 0o600
 
     reloaded = load_config(config_path=cfg_file)
     assert reloaded.vector_enabled is True
@@ -62,11 +63,14 @@ def test_ensure_secure_dir_and_file(tmp_path: Path) -> None:
     ensure_secure_dir(d)
     f.write_text("ok", encoding="utf-8")
     ensure_secure_file(f)
-    assert stat.S_IMODE(d.stat().st_mode) == 0o700
-    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
 
 
 def test_ensure_secure_dir_does_not_chmod_existing_directory(tmp_path: Path) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX permission semantics")
     existing = tmp_path / "shared_dir"
     existing.mkdir(mode=0o755)
     os.chmod(existing, 0o755)
@@ -84,7 +88,8 @@ def test_default_models_are_portable_and_respect_env(
     monkeypatch.delenv("KMEM_MODELS_DIR", raising=False)
     models = default_models()
     for spec in models.values():
-        assert "/d/tools/" not in spec.model_dir
+        assert spec.model_dir
+        assert Path(spec.model_dir).is_absolute()
 
     custom_dir = tmp_path / "my_models"
     monkeypatch.setenv("KMEM_MODELS_DIR", str(custom_dir))
@@ -123,17 +128,27 @@ def test_validate_local_file_path_blocks_sensitive_paths(tmp_path: Path) -> None
     safe_file.write_text("hello", encoding="utf-8")
     assert validate_local_file_path(str(safe_file)) == safe_file.resolve()
 
-    for sensitive in [
-        "~/.ssh/id_rsa",
-        "~/.gnupg/secring.gpg",
-        "~/.aws/credentials",
-        "/etc/passwd",
-        "/proc/self/environ",
-        "/sys/kernel/notes",
-        "/root/.bashrc",
-    ]:
-        with pytest.raises(SecurityError):
-            validate_local_file_path(sensitive)
+    if os.name == "posix":
+        for sensitive in [
+            "~/.ssh/id_rsa",
+            "~/.gnupg/secring.gpg",
+            "~/.aws/credentials",
+            "/etc/passwd",
+            "/proc/self/environ",
+            "/sys/kernel/notes",
+            "/root/.bashrc",
+        ]:
+            with pytest.raises(SecurityError):
+                validate_local_file_path(sensitive)
+    elif os.name == "nt":
+        windows_sensitive = []
+        if system_root := os.environ.get("SystemRoot"):
+            windows_sensitive.append(str(Path(system_root) / "System32"))
+        if appdata := os.environ.get("APPDATA"):
+            windows_sensitive.append(str(Path(appdata) / "Microsoft" / "Credentials"))
+        for sensitive in windows_sensitive:
+            with pytest.raises(SecurityError):
+                validate_local_file_path(sensitive)
 
 
 def test_validate_local_file_path_enforces_allowed_roots(tmp_path: Path) -> None:
@@ -151,6 +166,21 @@ def test_validate_local_file_path_enforces_allowed_roots(tmp_path: Path) -> None
     assert validate_local_file_path(str(f_in), allowed_roots=[allowed]) == f_in.resolve()
     with pytest.raises(SecurityError):
         validate_local_file_path(str(f_out), allowed_roots=[allowed])
+
+
+def test_validate_local_file_path_rejects_missing_file_and_directory(
+    tmp_path: Path,
+) -> None:
+    from kmem.security import ValidationError, validate_local_file_path
+
+    missing = tmp_path / "missing.txt"
+    directory = tmp_path / "directory"
+    directory.mkdir()
+
+    with pytest.raises(ValidationError):
+        validate_local_file_path(str(missing))
+    with pytest.raises(ValidationError):
+        validate_local_file_path(str(directory))
 
 
 def test_sanitize_fts_query_handles_special_chars() -> None:

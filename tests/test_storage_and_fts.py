@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 
@@ -13,8 +14,9 @@ def test_store_crud_all_kinds_and_permissions(tmp_path: Path) -> None:
     db_path = tmp_path / "data" / "knowledge.db"
     store = KnowledgeStore(db_path)
 
-    assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o700
-    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
 
     n1 = store.put(
         path="user/prefs/style",
@@ -26,20 +28,24 @@ def test_store_crud_all_kinds_and_permissions(tmp_path: Path) -> None:
     assert n1.path == "user/prefs/style"
     assert len(n1.content_hash) == 64
 
+    tax_file = tmp_path / "tax2026.csv"
+    tax_file.write_text("tax data", encoding="utf-8")
     n2 = store.put(
         path="finance/tax/2026",
         kind="file_ref",
         summary="สเปรดชีตคำนวณภาษีปี 2026",
-        file_path="/home/if/docs/tax2026.csv",
+        file_path=str(tax_file),
         tags=["tax"],
     )
-    assert n2.file_path == "/home/if/docs/tax2026.csv"
+    assert n2.file_path == str(tax_file.resolve())
 
+    receipt_file = tmp_path / "receipt.png"
+    receipt_file.write_text("image placeholder", encoding="utf-8")
     n3 = store.put(
         path="finance/receipts/dec",
         kind="image_ref",
         summary="ใบเสร็จค่าอุปกรณ์คอมพิวเตอร์",
-        file_path="/home/if/pics/receipt.png",
+        file_path=str(receipt_file),
     )
     assert n3.kind == "image_ref"
     assert n3.content is None
@@ -50,7 +56,7 @@ def test_store_crud_all_kinds_and_permissions(tmp_path: Path) -> None:
             kind="image_ref",
             summary="bad",
             content="must not allow inline content for image_ref",
-            file_path="/home/if/pics/bad.png",
+            file_path=str(tmp_path / "bad.png"),
         )
 
     fetched = store.get("user/prefs/style")
@@ -140,4 +146,59 @@ def test_content_hash_distinguishes_field_newlines(tmp_path: Path) -> None:
     n2 = store.put("notes/newline", "inline", summary="a", content="b\nc", tags=["x"])
     assert n1.content_hash != n2.content_hash
     assert store.get_stats("embeddinggemma-2-q4") == {"total": 1, "embedded": 0, "pending": 0, "stale": 1}
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("first_kind", "second_kind", "second_is_different_file"),
+    [
+        ("file_ref", "file_ref", True),
+        ("file_ref", "image_ref", False),
+    ],
+)
+def test_content_hash_distinguishes_kind_and_file_path(
+    tmp_path: Path,
+    first_kind: str,
+    second_kind: str,
+    second_is_different_file: bool,
+) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    first_file = tmp_path / "a.txt"
+    first_file.write_text("a", encoding="utf-8")
+    second_file = (
+        tmp_path / "b.txt"
+        if second_is_different_file
+        else first_file
+    )
+    if second_is_different_file:
+        second_file.write_text("b", encoding="utf-8")
+    n1 = store.put(
+        "notes/reference",
+        first_kind,
+        summary="Reference",
+        file_path=str(first_file),
+        tags=["docs"],
+    )
+    store.upsert_vector(
+        "notes/reference",
+        "embeddinggemma-2-q4",
+        4,
+        n1.content_hash,
+        b"\x00" * 16,
+    )
+
+    n2 = store.put(
+        "notes/reference",
+        second_kind,
+        summary="Reference",
+        file_path=str(second_file),
+        tags=["docs"],
+    )
+    assert n1.content_hash != n2.content_hash
+    assert store.get_stats("embeddinggemma-2-q4") == {
+        "total": 1,
+        "embedded": 0,
+        "pending": 0,
+        "stale": 1,
+    }
     store.close()

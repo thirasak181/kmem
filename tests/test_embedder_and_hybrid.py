@@ -31,13 +31,7 @@ def test_onnx_embedder_lazy_does_not_import_until_called(tmp_path: Path) -> None
 
 @pytest.mark.local_model
 def test_gemma2_text_only_real_onnx_embedding() -> None:
-    import os
-
     spec = default_models()["embeddinggemma-2-q4"]
-    if not os.environ.get("KMEM_MODELS_DIR"):
-        fallback = Path("/d/tools/local_ai_models/embeddinggemma-2-q4")
-        if fallback.exists():
-            spec.model_dir = str(fallback)
     model_path = Path(spec.model_dir) / spec.onnx_file
     if not model_path.exists():
         pytest.skip("Local embeddinggemma-2-q4 ONNX model not present")

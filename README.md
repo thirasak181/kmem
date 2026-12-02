@@ -21,7 +21,7 @@ It stores **general knowledge across any domain** (`user/`, `projects/`, `financ
 
 | Component | Requirement | Needed For |
 | :--- | :--- | :--- |
-| **OS** | Linux / macOS / WSL2 (POSIX `chmod` permissions) | Core |
+| **OS** | Linux / macOS / Windows / WSL2 (owner-only `chmod` on POSIX) | Core |
 | **Python** | `>= 3.11` (tested on Python 3.12) | Core |
 | **SQLite** | Built-in Python `sqlite3` compiled with **FTS5** (standard on modern Linux/macOS) | Core (`ls`, `put`, `get`, `search --mode fts`) |
 | **Core Python Deps** | **None** (100% Python standard library) | Core CLI & FTS5 mode |
@@ -51,19 +51,35 @@ uv venv --python 3.12 --seed
 .venv/bin/pip install -e ".[vector,mcp,dev]"
 ```
 
-### 2. Prepare a Local ONNX Embedding Model (Optional — only for Vector Search)
+### 2. Install Local ONNX Embedding Models (Optional — only for Vector Search)
 
-`kmem` works immediately in FTS5 mode without any model files. To enable Vector / Hybrid search:
+`kmem` works immediately in **FTS5 mode** without any model files. To enable Vector / Hybrid search:
 
-1. Download an ONNX embedding model (for example `onnx-community/embeddinggemma-2-ONNX`, `onnx-community/embeddinggemma-300m-ONNX`, or `intfloat/multilingual-e5-small` ONNX) into a local folder containing `tokenizer.json` and the `.onnx` file.
-2. Initialize `kmem` and point it to your models base directory (or set `KMEM_MODELS_DIR`):
-   ```bash
-   kmem init --models-dir /path/to/local_ai_models
-   ```
-   Or override only the active model:
-   ```bash
-   kmem init --model-dir /path/to/embeddinggemma-2-q4
-   ```
+> **Important (ONNX Requirement):** `kmem` runs locally on **ONNX Runtime (`onnxruntime`)**. Any embedding model you use **MUST be in ONNX format** (containing an `.onnx` model file and `tokenizer.json` — PyTorch `.safetensors`/`.pt` and GGUF weights are not supported). Model weights are never committed to Git.
+
+Models are stored in a dedicated OS-standard `models/` folder (e.g. `~/.local/share/kmem/models/` on Linux, `~/Library/Application Support/kmem/models/` on macOS, `%LOCALAPPDATA%\kmem\models\` on Windows).
+
+**Option A — Pull directly from Hugging Face (`kmem model pull`):**
+```bash
+# Check configured models and whether they are installed locally
+kmem model list
+
+# Pull a built-in ONNX preset (downloads into your kmem models/ folder)
+kmem model pull embeddinggemma-2-q4 --activate
+
+# Or pull any ONNX repo by Hugging Face URL (or owner/repo)
+kmem model pull https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX --activate
+
+# If the .onnx file inside the repo has a custom relative path:
+kmem model pull intfloat/multilingual-e5-small --onnx-file onnx/model_quantized.onnx --activate
+```
+
+**Option B — Use existing local ONNX models already on disk:**
+```bash
+kmem init --models-dir /path/to/local_ai_models
+# Or override only the active model:
+kmem init --model-dir /path/to/embeddinggemma-2-q4
+```
 
 ### Default Storage Locations by OS
 
@@ -107,7 +123,7 @@ Override at any time via `KMEM_CONFIG_PATH`, `KMEM_DB_PATH`, and `KMEM_MODELS_DI
 Path segment rules: lowercase `a-z`, `0-9`, `-`, `_` only; maximum 4 segments.
 
 ### CPU-Saving & Embedding Queue Lifecycle
-Every node tracks `content_hash = sha256(summary + content + tags)`.
+Every node tracks `content_hash = sha256(kind + summary + content + file_path + tags)` using canonical JSON fields.
 Vectors are stored in `node_vectors` keyed by `(path, model_id)`:
 
 * **`pending`**: Node has no vector for `active_model`.
@@ -155,13 +171,15 @@ kmem status
 ## Security & Data Protection
 
 `kmem` is built for personal local workflows, with explicit boundaries:
-1. **Zero Network Egress:** No telemetry, no external API calls, no cloud syncing.
+1. **Zero Network Egress (Runtime):** Normal `kmem` operations (`init`, `put`, `ls`, `get`, `search`, `embed`, `kmem-mcp`) are 100% offline with zero telemetry or cloud calls. Network access occurs **only** when you explicitly run `kmem model pull` to download an ONNX model from `https://huggingface.co`.
 2. **Owner-Only Permissions (POSIX):** Directories newly created by `kmem` receive `0700` and config/database files receive `0600` (existing parent directories such as `/tmp` or shared folders are never modified). Because local AI agents run under your OS user account, they share owner access without per-agent grants.
 3. **Path Traversal Guard:** Virtual paths reject `..`, control characters, uppercase/whitespace, and depth > 4.
-4. **File Reference Guard (Denylist + Optional Allowlist):** Blocks `--file` and `--image` references to `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `/etc`, `/proc`, `/sys`, and `/root`. For strict sandboxing, configure `allowed_file_roots` in `config.toml` (remember `kmem` stores path references and does not enforce OS-level agent file sandboxing on its own).
+4. **File Reference Guard (Denylist + Optional Allowlist):** Requires `--file` and `--image` to point to an existing regular file on the local machine. Blocks references to `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `/etc`, `/proc`, `/sys`, and `/root`. For strict sandboxing, configure `allowed_file_roots` in `config.toml` (remember `kmem` stores path references and does not enforce OS-level agent file sandboxing on its own).
 5. **Secret Guard:** Scans `summary`, `content`, `tags`, and `file_path` before saving and blocks private keys, GitHub tokens, AWS keys, and API keys (`allow_secrets = false` by default).
 6. **FTS5 Query Sanitization:** Safely quotes queries so symbols like `C++`, `foo:bar`, or unclosed quotes cannot trigger SQLite FTS syntax errors.
 7. **Stdio-Only MCP:** `kmem-mcp` communicates exclusively over local `stdio` (never opens network ports).
+
+**Storage portability:** Inline nodes store full text in SQLite. `file_ref` and `image_ref` store an absolute resolved path to an existing local file and do not copy or read file contents; moving that database to another machine will not carry the referenced files.
 
 ---
 
@@ -204,15 +222,18 @@ Exposed MCP tools: `kmem_ls`, `kmem_get`, `kmem_put`, `kmem_search`, `kmem_statu
 
 ```text
 src/kmem/
-├── models.py       # Data structures (KnowledgeNode, SearchHit, ModelSpec)
-├── config.py       # XDG paths, TOML loader/writer, 0700/0600 permissions
-├── security.py     # Virtual path validator, file & secret guards, FTS sanitizer
-├── storage.py      # SQLite WAL, FTS5 index, per-model vector queue
-├── embedder.py     # Pluggable Embedder protocol + lazy ONNX runtime adapter
-├── search.py       # Progressive retrieval, FTS5/Hybrid RRF, batch embedder
-├── formatter.py    # Compact pipe-delimited output
-├── cli.py          # Standalone CLI entrypoint (`kmem`)
-└── mcp_server.py   # Optional stdio MCP wrapper (`kmem-mcp`)
+├── models.py          # Data structures (KnowledgeNode, SearchHit, ModelSpec)
+├── config.py          # OS-standard paths, TOML loader/writer, 0700/0600 permissions
+├── security.py        # Virtual path validator, file & secret guards, FTS sanitizer
+├── storage.py         # SQLite WAL, FTS5 index, per-model vector queue
+├── embedder.py        # Pluggable Embedder protocol + lazy ONNX runtime adapter
+├── model_manager.py   # Hugging Face ONNX model downloader & status checker
+├── search.py          # Progressive retrieval, FTS5/Hybrid RRF, batch embedder
+├── formatter.py       # Compact pipe-delimited output
+├── cli.py             # Standalone CLI entrypoint (`kmem`)
+├── mcp_server.py      # Optional stdio MCP wrapper (`kmem-mcp`)
+└── prompts/
+    └── agent-instructions.md
 ```
 
 ## License

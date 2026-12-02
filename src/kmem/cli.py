@@ -14,10 +14,12 @@ from kmem.config import (
 from kmem.formatter import (
     format_embed_result,
     format_ls,
+    format_models,
     format_node,
     format_search_hits,
     format_status,
 )
+from kmem.model_manager import list_models_status, pull_hf_onnx_model
 from kmem.models import NodeKind, SearchMode
 from kmem.search import KnowledgeService
 from kmem.security import SecurityError, ValidationError
@@ -46,9 +48,6 @@ def _load_prompt_text() -> str:
             return res.read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError):
         pass
-    pkg_prompt = Path(__file__).resolve().parents[2] / "prompts" / "agent-instructions.md"
-    if pkg_prompt.exists():
-        return pkg_prompt.read_text(encoding="utf-8")
     return _DEFAULT_INSTRUCTIONS
 
 
@@ -114,6 +113,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--target", choices=["antigravity", "claude", "cursor", "generic"], default="generic")
     p_exp.add_argument("--install", action="store_true", help="Write prompt to target global/project rule file")
 
+    p_model = sub.add_parser("model", help="List or pull local ONNX embedding models")
+    model_sub = p_model.add_subparsers(dest="model_action", required=True)
+    model_sub.add_parser("list", help="List configured ONNX models and installation status")
+    p_mpull = model_sub.add_parser("pull", help="Download an ONNX model from Hugging Face")
+    p_mpull.add_argument("source", help="Preset name, <owner>/<repo>, or https://huggingface.co/<owner>/<repo>")
+    p_mpull.add_argument("--name", default=None, help="Local model_id name in config")
+    p_mpull.add_argument("--onnx-file", default=None, help="Relative path to .onnx inside repo (default: onnx/model_q4.onnx)")
+    p_mpull.add_argument("--models-dir", default=None, help="Override base models directory")
+    p_mpull.add_argument("--activate", action="store_true", help="Set as active_model after downloading")
+
     return parser
 
 
@@ -157,6 +166,25 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         cfg = load_config(cfg_path)
+
+        if args.command == "model":
+            if args.model_action == "list":
+                print(format_models(list_models_status(cfg)))
+                return 0
+            if args.model_action == "pull":
+                spec = pull_hf_onnx_model(
+                    source=args.source,
+                    cfg=cfg,
+                    name=args.name,
+                    onnx_file=args.onnx_file,
+                    models_dir=Path(args.models_dir).expanduser() if args.models_dir else None,
+                    activate=args.activate,
+                )
+                save_config(cfg, cfg_path)
+                print(
+                    f"pulled: {spec.model_id} | dim: {spec.dim}d | active: {cfg.active_model == spec.model_id} | dir: {spec.model_dir}"
+                )
+                return 0
 
         if args.command == "config":
             if args.cfg_action == "get":

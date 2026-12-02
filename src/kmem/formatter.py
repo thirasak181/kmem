@@ -64,3 +64,16 @@ def format_embed_result(result: dict[str, object]) -> str:
         f"model: {result['model_id']} | processed: {result['processed']} "
         f"| remaining: {result['remaining']}"
     )
+
+
+def format_models(items: list[dict[str, object]]) -> str:
+    if not items:
+        return "(no models configured)"
+    lines: list[str] = []
+    for item in items:
+        mark = "*" if item["active"] else " "
+        state = "installed" if item["installed"] else "missing"
+        lines.append(
+            f"{mark} {item['model_id']} | {state} | {item['dim']}d | {item['model_dir']}"
+        )
+    return "\n".join(lines)

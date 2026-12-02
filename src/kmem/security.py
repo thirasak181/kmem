@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def validate_virtual_path(path: str, max_depth: int = 4) -> str:
 def validate_local_file_path(
     raw_path: str, allowed_roots: list[Path] | None = None
 ) -> Path:
-    """Resolve a local filesystem path and block sensitive credential/system targets."""
+    """Resolve an existing local file and block sensitive credential/system targets."""
     if not raw_path or "\x00" in raw_path:
         raise ValidationError("File path must be a non-empty valid path.")
 
@@ -78,6 +79,23 @@ def validate_local_file_path(
     for sys_dir in _SENSITIVE_SYSTEM_DIRS:
         if resolved == sys_dir or resolved.is_relative_to(sys_dir):
             raise SecurityError(f"Access to sensitive system path blocked: {resolved}")
+
+    if os.name == "nt":
+        windows_sensitive_roots: list[Path] = []
+        if system_root := os.environ.get("SystemRoot"):
+            windows_sensitive_roots.append(Path(system_root).expanduser())
+        if appdata := os.environ.get("APPDATA"):
+            windows_sensitive_roots.append(Path(appdata) / "Microsoft" / "Credentials")
+        if local_appdata := os.environ.get("LOCALAPPDATA"):
+            windows_sensitive_roots.append(
+                Path(local_appdata) / "Microsoft" / "Credentials"
+            )
+        for win_dir in windows_sensitive_roots:
+            blocked = win_dir.expanduser().resolve()
+            if resolved == blocked or resolved.is_relative_to(blocked):
+                raise SecurityError(
+                    f"Access to sensitive Windows path blocked: {resolved}"
+                )
 
     home = Path.home().resolve()
     for rel in _SENSITIVE_HOME_REL:
@@ -96,6 +114,11 @@ def validate_local_file_path(
             raise SecurityError(
                 f"File path {resolved} is outside allowed_file_roots."
             )
+
+    if not resolved.is_file():
+        raise ValidationError(
+            f"File path must point to an existing regular file: {resolved}"
+        )
 
     return resolved
 

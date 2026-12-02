@@ -7,9 +7,10 @@ on:
 
 jobs:
   core-only:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +26,7 @@ jobs:
             -m "not local_model" \
             -k "not hybrid_rrf"
       - name: Verify friendly error when vector extra is missing
+        if: runner.os != 'Windows'
         run: |
           TMP=$(mktemp -d)
           export KMEM_CONFIG_PATH="$TMP/config.toml"
@@ -36,9 +38,10 @@ jobs:
           grep -q 'kmem\[vector\]' "$TMP/err.txt"
 
   full-and-build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
