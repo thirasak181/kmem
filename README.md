@@ -1,3 +1,202 @@
-# kmem
+# `kmem` — Local Multi-Layer General-Knowledge RAG
 
-Local, token-efficient, multi-layer general-knowledge RAG. (Documentation in progress.)
+`kmem` is a **100% local, token-efficient, multi-layer Retrieval-Augmented Generation (RAG)** tool and optional MCP server designed for AI coding agents and personal knowledge management.
+
+It stores **general knowledge across any domain** (`user/`, `projects/`, `finance/`, `learning/`, etc.)—not just software projects—using a virtual filesystem hierarchy, SQLite FTS5 full-text search, and optional local ONNX vector embeddings with explicit `pending`/`embedded`/`stale` tracking so you never burn CPU running embedding models unnecessarily.
+
+---
+
+## Why `kmem`?
+
+* **Multi-Layer Progressive Retrieval:** Agents browse `ls` (Layer 0/1) -> `search` (Layer 2) -> `get` (Layer 3) instead of stuffing your entire memory into every prompt.
+* **Token-Efficient Addressing & Output:** Uses short human-readable paths (e.g., `finance/tax/2026`) instead of long UUIDs, and emits compact pipe-delimited output (`path | [source:score] | summary | snippet`).
+* **CPU-Saving by Default:** Runs on **SQLite FTS5** with zero ML overhead (`vector_enabled = false`). When plugged in or ready, run `kmem embed` to vectorize only `pending` or `stale` items.
+* **Pluggable Local Models:** Not locked to one model. Configure any local ONNX embedding model in `config.toml` (defaults to **EmbeddingGemma 2 Q4** in text-only mode without loading vision/audio encoders).
+* **Flexible Storage:** Store short notes `inline`, point to large docs/PDFs via `file_ref`, and store images strictly as `image_ref` (`file_path` + caption/summary, never raw binary blobs in SQLite).
+* **Client-Agnostic:** Works with **Antigravity, Claude Code, Cursor, Codex, OpenCode**, or straight from your terminal—either via CLI or stdio MCP (`kmem-mcp`).
+
+---
+
+## System Requirements & Dependencies
+
+| Component | Requirement | Needed For |
+| :--- | :--- | :--- |
+| **OS** | Linux / macOS / WSL2 (POSIX `chmod` permissions) | Core |
+| **Python** | `>= 3.11` (tested on Python 3.12) | Core |
+| **SQLite** | Built-in Python `sqlite3` compiled with **FTS5** (standard on modern Linux/macOS) | Core (`ls`, `put`, `get`, `search --mode fts`) |
+| **Core Python Deps** | **None** (100% Python standard library) | Core CLI & FTS5 mode |
+| **`[vector]` Extra** | `onnxruntime >= 1.19`, `tokenizers >= 0.20`, `numpy >= 1.26` | Local ONNX embeddings & Hybrid RRF search (`kmem embed`) |
+| **`[mcp]` Extra** | `mcp >= 1.2` | Optional `kmem-mcp` stdio MCP server |
+| **Local Model Weights** | ONNX embedding model + `tokenizer.json` on disk (e.g. `embeddinggemma-2-q4`, `embeddinggemma-300m-q4`, or `e5-small-onnx`) | `[vector]` mode only |
+
+---
+
+## Installation
+
+### 1. Install `kmem`
+
+**Core only (zero third-party dependencies, FTS5 mode):**
+```bash
+pip install -e .
+```
+
+**Full install (with local ONNX vector engine + MCP server):**
+```bash
+pip install -e ".[vector,mcp]"
+```
+
+*(Using `uv`)*:
+```bash
+uv venv --python 3.12 --seed
+.venv/bin/pip install -e ".[vector,mcp,dev]"
+```
+
+### 2. Prepare a Local ONNX Embedding Model (Optional — only for Vector Search)
+
+`kmem` works immediately in FTS5 mode without any model files. To enable Vector / Hybrid search:
+
+1. Download an ONNX embedding model (for example `onnx-community/embeddinggemma-2-ONNX`, `onnx-community/embeddinggemma-300m-ONNX`, or `intfloat/multilingual-e5-small` ONNX) into a local folder containing `tokenizer.json` and the `.onnx` file.
+2. Initialize `kmem` and point it to your model directory:
+   ```bash
+   kmem init --model-dir /path/to/embeddinggemma-2-q4
+   ```
+
+---
+
+## Architecture & How It Works
+
+```text
+  Agent / Terminal
+         │
+         ├──► CLI (`kmem`)  ─────────────────────────┐
+         └──► Optional stdio MCP (`kmem-mcp`) ───────┤
+                                                     ▼
+                                           KnowledgeService
+                                    (Security & Path Validation)
+                                                     │
+                ┌────────────────────────────────────┴───────────────────────────────────┐
+                ▼                                                                        ▼
+      SQLite (WAL + FTS5)                                                    OnnxLocalEmbedder (Lazy)
+  • nodes (virtual path, depth<=4)                                       • NOT imported on ls / fts
+  • nodes_fts (unicode61 BM25)                                           • Text-only Gemma 2 support
+  • node_vectors (path, model_id, content_hash)                          • Pluggable via config.toml
+```
+
+### Multi-Layer Virtual Path Hierarchy (Max Depth = 4)
+* **Depth 1 (Root Domain):** `user`, `projects`, `finance`, `learning`, ... *(agents create new roots dynamically)*
+* **Depth 2 (Topic):** `user/prefs`, `finance/tax`, `projects/kmem`
+* **Depth 3 (Entity):** `finance/tax/2026`, `projects/kmem/schema`
+* **Depth 4 (Sub-item):** `projects/kmem/schema/vectors`
+
+Path segment rules: lowercase `a-z`, `0-9`, `-`, `_` only; maximum 4 segments.
+
+### CPU-Saving & Embedding Queue Lifecycle
+Every node tracks `content_hash = sha256(summary + content + tags)`.
+Vectors are stored in `node_vectors` keyed by `(path, model_id)`:
+
+* **`pending`**: Node has no vector for `active_model`.
+* **`embedded`**: Vector exists and `node_vectors.content_hash == nodes.content_hash`.
+* **`stale`**: Node was edited so hashes no longer match (or you switched `active_model`).
+
+When `vector_enabled = false` (default), `kmem search` runs **SQLite FTS5** in milliseconds without importing `onnxruntime` or touching CPU/RAM. Whenever you are ready to vectorize:
+```bash
+kmem embed --limit 50
+kmem config set vector_enabled true
+```
+`kmem search "<query>" --mode auto` will then combine **FTS5 + Cosine Similarity** using **Reciprocal Rank Fusion (RRF)**.
+
+---
+
+## Usage Examples
+
+```bash
+# 1. Store personal preferences, general topics, file links, or image paths
+kmem put user/prefs/style --summary "Concise Thai, modular Python" --content "Always separate modules cleanly." --tags style,python
+kmem put finance/tax/2026 --summary "2026 SSF/RMF tax rules" --file ~/Documents/tax_2026.pdf --tags tax
+kmem put finance/receipts/gpu --summary "Laptop receipt Dec 2026" --image ~/Pictures/receipt.png --tags receipt
+
+# 2. Browse progressively (Layer 0 -> Layer 1)
+kmem ls
+kmem ls finance
+
+# 3. Search (FTS5 by default, or hybrid when vector_enabled=true)
+kmem search "tax deductions" --scope finance --k 5
+kmem get finance/tax/2026
+
+# 4. Check queue and run deferred batch embedding
+kmem status
+kmem embed --limit 25
+
+# 5. Switch embedding model without losing existing notes
+kmem config set active_model embeddinggemma-300m-q4
+kmem status
+```
+
+---
+
+## Security & Data Protection
+
+`kmem` is built for personal and sensitive local workflows:
+1. **Zero Network Egress:** No telemetry, no external API calls, no cloud syncing.
+2. **Strict File Permissions:** Config (`~/.config/kmem/config.toml`) and SQLite database (`~/.local/share/kmem/knowledge.db`) are stored under `0700` directories with `0600` owner-only file permissions.
+3. **Path Traversal Guard:** Virtual paths reject `..`, control characters, and depth > 4.
+4. **Sensitive File Reference Guard:** Blocks `--file` and `--image` references pointing to `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `/etc`, `/proc`, `/sys`, `/root`, and optionally enforces `allowed_file_roots` in `config.toml`.
+5. **Secret Guard:** Scans `summary` and `content` before saving and blocks private keys, GitHub tokens, AWS keys, and API keys (`allow_secrets = false` by default).
+6. **FTS5 Query Sanitization:** Safely quotes user/agent queries so symbols like `C++`, `foo:bar`, or unclosed quotes cannot crash SQLite.
+7. **Stdio-Only MCP:** `kmem-mcp` communicates exclusively over local `stdio` (never opens network ports).
+
+---
+
+## Agent Integration (Client-Agnostic)
+
+### Option 1: CLI + Global/Project Rules *(Lowest Token Overhead)*
+Export the ~20-line instruction prompt for your AI tool:
+
+```bash
+# Antigravity (~/.gemini/config/rules/kmem.md)
+kmem export-prompt --target antigravity --install
+
+# Claude Code (~/.claude/CLAUDE.md)
+kmem export-prompt --target claude --install
+
+# Cursor (.cursor/rules/kmem.mdc)
+kmem export-prompt --target cursor --install
+
+# Generic AGENTS.md / Codex / OpenCode (prints to stdout)
+kmem export-prompt --target generic
+```
+
+### Option 2: Optional MCP Server (`kmem-mcp`)
+Add to any MCP-compatible client configuration (`mcp_config.json`, `claude_desktop_config.json`, etc.):
+```json
+{
+  "mcpServers": {
+    "kmem": {
+      "command": "kmem-mcp",
+      "args": []
+    }
+  }
+}
+```
+Exposed MCP tools: `kmem_ls`, `kmem_get`, `kmem_put`, `kmem_search`, `kmem_status`, `kmem_embed`.
+
+---
+
+## Project Layout
+
+```text
+src/kmem/
+├── models.py       # Data structures (KnowledgeNode, SearchHit, ModelSpec)
+├── config.py       # XDG paths, TOML loader/writer, 0700/0600 permissions
+├── security.py     # Virtual path validator, file & secret guards, FTS sanitizer
+├── storage.py      # SQLite WAL, FTS5 index, per-model vector queue
+├── embedder.py     # Pluggable Embedder protocol + lazy ONNX runtime adapter
+├── search.py       # Progressive retrieval, FTS5/Hybrid RRF, batch embedder
+├── formatter.py    # Compact pipe-delimited output
+├── cli.py          # Standalone CLI entrypoint (`kmem`)
+└── mcp_server.py   # Optional stdio MCP wrapper (`kmem-mcp`)
+```
+
+## License
+
+MIT
