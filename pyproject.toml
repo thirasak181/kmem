@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kmem"
+version = "0.1.0"
+description = "100% local, token-efficient, multi-layer general-knowledge RAG with toggleable ONNX vectors and SQLite FTS5"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+vector = [
+    "onnxruntime>=1.19",
+    "tokenizers>=0.20",
+    "numpy>=1.26",
+]
+mcp = [
+    "mcp>=1.2",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+kmem = "kmem.cli:main"
+kmem-mcp = "kmem.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kmem"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "local_model: integration tests requiring local ONNX model weights on disk",
+]

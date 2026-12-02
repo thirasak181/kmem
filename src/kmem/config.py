@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from kmem.models import ModelSpec
+
+
+def default_config_path() -> Path:
+    env_path = os.environ.get("KMEM_CONFIG_PATH")
+    if env_path:
+        return Path(env_path).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "kmem" / "config.toml"
+
+
+def default_db_path() -> Path:
+    env_path = os.environ.get("KMEM_DB_PATH")
+    if env_path:
+        return Path(env_path).expanduser()
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
+    return base / "kmem" / "knowledge.db"
+
+
+def default_models() -> dict[str, ModelSpec]:
+    return {
+        "embeddinggemma-2-q4": ModelSpec(
+            model_id="embeddinggemma-2-q4",
+            backend="onnx_local",
+            model_dir="/d/tools/local_ai_models/embeddinggemma-2-q4",
+            onnx_file="onnx/model_q4.onnx",
+            tokenizer_file="tokenizer.json",
+            dim=768,
+            max_length=512,
+            query_prefix="task: search result | query: ",
+            passage_prefix="title: none | text: ",
+        ),
+        "embeddinggemma-300m-q4": ModelSpec(
+            model_id="embeddinggemma-300m-q4",
+            backend="onnx_local",
+            model_dir="/d/tools/local_ai_models/embeddinggemma-300m-q4",
+            onnx_file="onnx/model_q4.onnx",
+            tokenizer_file="tokenizer.json",
+            dim=768,
+            max_length=512,
+            query_prefix="task: search result | query: ",
+            passage_prefix="title: none | text: ",
+        ),
+        "e5-small-onnx": ModelSpec(
+            model_id="e5-small-onnx",
+            backend="onnx_local",
+            model_dir="/d/tools/local_ai_models/e5-small-onnx",
+            onnx_file="onnx/model_quantized.onnx",
+            tokenizer_file="tokenizer.json",
+            dim=384,
+            max_length=512,
+            query_prefix="query: ",
+            passage_prefix="passage: ",
+        ),
+    }
+
+
+@dataclass(slots=True)
+class KmemConfig:
+    """Runtime configuration for kmem."""
+
+    db_path: Path = field(default_factory=default_db_path)
+    vector_enabled: bool = False
+    max_depth: int = 4
+    active_model: str = "embeddinggemma-2-q4"
+    allow_secrets: bool = False
+    allowed_file_roots: list[Path] = field(default_factory=list)
+    models: dict[str, ModelSpec] = field(default_factory=default_models)
+
+
+def ensure_secure_dir(path: Path) -> None:
+    """Create directory if missing and enforce owner-only 0700 permissions."""
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def ensure_secure_file(path: Path) -> None:
+    """Enforce owner-only 0600 permissions on an existing file."""
+    if path.exists():
+        os.chmod(path, 0o600)
+
+
+def _parse_bool(raw: str) -> bool:
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_config(config_path: Path | None = None) -> KmemConfig:
+    """Load config from TOML if present, applying env overrides."""
+    path = config_path if config_path is not None else default_config_path()
+    cfg = KmemConfig()
+
+    if path.exists():
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        core = data.get("core", {})
+        if "db_path" in core:
+            cfg.db_path = Path(str(core["db_path"])).expanduser()
+        if "vector_enabled" in core:
+            cfg.vector_enabled = bool(core["vector_enabled"])
+        if "max_depth" in core:
+            cfg.max_depth = int(core["max_depth"])
+        if "active_model" in core:
+            cfg.active_model = str(core["active_model"])
+        if "allow_secrets" in core:
+            cfg.allow_secrets = bool(core["allow_secrets"])
+        if "allowed_file_roots" in core:
+            cfg.allowed_file_roots = [
+                Path(str(p)).expanduser() for p in core["allowed_file_roots"]
+            ]
+
+        models_raw = data.get("models", {})
+        for model_id, m in models_raw.items():
+            cfg.models[model_id] = ModelSpec(
+                model_id=model_id,
+                backend=m.get("backend", "onnx_local"),
+                model_dir=str(m.get("model_dir", "")),
+                onnx_file=str(m.get("onnx_file", "onnx/model_q4.onnx")),
+                tokenizer_file=str(m.get("tokenizer_file", "tokenizer.json")),
+                dim=int(m.get("dim", 768)),
+                max_length=int(m.get("max_length", 512)),
+                query_prefix=str(m.get("query_prefix", "")),
+                passage_prefix=str(m.get("passage_prefix", "")),
+            )
+
+    if env_db := os.environ.get("KMEM_DB_PATH"):
+        cfg.db_path = Path(env_db).expanduser()
+    if env_vec := os.environ.get("KMEM_VECTOR_ENABLED"):
+        cfg.vector_enabled = _parse_bool(env_vec)
+    if env_model := os.environ.get("KMEM_ACTIVE_MODEL"):
+        cfg.active_model = env_model.strip()
+
+    return cfg
+
+
+def _toml_str(val: str) -> str:
+    escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
+    """Persist config as TOML with 0700 directory and 0600 file permissions."""
+    path = config_path if config_path is not None else default_config_path()
+    ensure_secure_dir(path.parent)
+
+    lines: list[str] = [
+        "[core]",
+        f"db_path = {_toml_str(str(cfg.db_path))}",
+        f"vector_enabled = {'true' if cfg.vector_enabled else 'false'}",
+        f"max_depth = {cfg.max_depth}",
+        f"active_model = {_toml_str(cfg.active_model)}",
+        f"allow_secrets = {'true' if cfg.allow_secrets else 'false'}",
+    ]
+    if cfg.allowed_file_roots:
+        roots = ", ".join(_toml_str(str(r)) for r in cfg.allowed_file_roots)
+        lines.append(f"allowed_file_roots = [{roots}]")
+
+    for model_id, spec in cfg.models.items():
+        lines.extend(
+            [
+                "",
+                f"[models.{_toml_str(model_id)}]",
+                f"backend = {_toml_str(spec.backend)}",
+                f"model_dir = {_toml_str(spec.model_dir)}",
+                f"onnx_file = {_toml_str(spec.onnx_file)}",
+                f"tokenizer_file = {_toml_str(spec.tokenizer_file)}",
+                f"dim = {spec.dim}",
+                f"max_length = {spec.max_length}",
+                f"query_prefix = {_toml_str(spec.query_prefix)}",
+                f"passage_prefix = {_toml_str(spec.passage_prefix)}",
+            ]
+        )
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ensure_secure_file(path)
+    return path
