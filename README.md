@@ -214,7 +214,16 @@ Add to any MCP-compatible client configuration (`mcp_config.json`, `claude_deskt
   }
 }
 ```
-Exposed MCP tools: `kmem_ls`, `kmem_get`, `kmem_put`, `kmem_search`, `kmem_status`, `kmem_embed`.
+* **Automatic Manual (`instructions`):** `kmem-mcp` sends usage rules directly in the MCP `initialize` handshake (and exposes prompt `kmem_guide`) so connected agents know how to browse and store knowledge immediately.
+* **Exposed MCP Tools (8 tools):**
+  * `kmem_ls(prefix="")` — Browse one hierarchy layer (roots or sub-topics)
+  * `kmem_get(path)` — Read full content or `file_path` for an exact path
+  * `kmem_put(path, summary, kind="inline", content=None, file_path=None, tags=None)` — Store `inline`, `file_ref`, or `image_ref`
+  * `kmem_search(query, scope=None, mode="auto", k=5)` — Search via FTS5 or Hybrid RRF
+  * `kmem_rm(path)` — Delete a node by path
+  * `kmem_status()` — Check mode, active model, and pending/stale counts
+  * `kmem_embed(scope=None, limit=50)` — Vectorize pending/stale nodes locally
+  * `kmem_model_list()` — List configured local ONNX models and installation status
 
 ---
 
