@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from kmem.config import (
+    KmemConfig,
+    default_config_path,
+    load_config,
+    save_config,
+)
+from kmem.formatter import (
+    format_embed_result,
+    format_ls,
+    format_node,
+    format_search_hits,
+    format_status,
+)
+from kmem.models import NodeKind, SearchMode
+from kmem.search import KnowledgeService
+from kmem.security import SecurityError, ValidationError
+from kmem.storage import KnowledgeStore
+
+_DEFAULT_INSTRUCTIONS = """# Local Knowledge Memory (`kmem`)
+
+You have access to a 100% local, hierarchical knowledge base via `kmem` (or `kmem_*` MCP tools).
+
+## Retrieval Rules (Token-Efficient)
+1. Never load everything. Start with `kmem ls` or `kmem search "<query>"` scoped to a domain.
+2. Drill down progressively: `kmem ls <domain>` -> `kmem search` -> `kmem get <path>`.
+3. Check `user/` (`kmem ls user`) for user preferences, rules, and working style.
+
+## Storage Rules
+1. Use `user/...` for personal preferences/rules, `projects/<name>/...` for codebases, and create new roots (`finance/...`, `learning/...`) as needed (max depth 4, lowercase `a-z0-9_-`).
+2. Short notes -> `--content`; large existing files -> `--file`; images -> `--image` (never inline binary).
+3. Do not run `kmem embed` automatically unless asked (respect CPU-saving FTS5 mode).
+"""
+
+
+def _load_prompt_text() -> str:
+    pkg_prompt = Path(__file__).resolve().parents[2] / "prompts" / "agent-instructions.md"
+    if pkg_prompt.exists():
+        return pkg_prompt.read_text(encoding="utf-8")
+    return _DEFAULT_INSTRUCTIONS
+
+
+def _target_install_path(target: str) -> Path | None:
+    if target == "antigravity":
+        return Path.home() / ".gemini" / "config" / "rules" / "kmem.md"
+    if target == "claude":
+        return Path.home() / ".claude" / "CLAUDE.md"
+    if target == "cursor":
+        return Path.cwd() / ".cursor" / "rules" / "kmem.mdc"
+    return None
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kmem",
+        description="100% local, token-efficient, multi-layer general-knowledge RAG",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="Initialize secure config and SQLite database")
+    p_init.add_argument("--model-dir", default=None, help="Override path to embeddinggemma-2-q4 directory")
+
+    p_ls = sub.add_parser("ls", help="List layer nodes under prefix")
+    p_ls.add_argument("prefix", nargs="?", default="")
+
+    p_put = sub.add_parser("put", help="Create or update a knowledge node")
+    p_put.add_argument("path", help="Virtual path (max depth 4, e.g. finance/tax/2026)")
+    p_put.add_argument("--summary", required=True, help="Concise 1-line summary")
+    p_put.add_argument("--content", default=None, help="Inline text content")
+    p_put.add_argument("--file", dest="file_path", default=None, help="Local file reference path")
+    p_put.add_argument("--image", dest="image_path", default=None, help="Local image reference path")
+    p_put.add_argument("--tags", default="", help="Comma-separated tags")
+
+    p_get = sub.add_parser("get", help="Read full details for a virtual path")
+    p_get.add_argument("path")
+
+    p_search = sub.add_parser("search", help="Search knowledge base (FTS5 or Hybrid)")
+    p_search.add_argument("query")
+    p_search.add_argument("--scope", default=None, help="Restrict to virtual path prefix")
+    p_search.add_argument("--mode", choices=["auto", "fts", "hybrid"], default="auto")
+    p_search.add_argument("--k", type=int, default=5)
+
+    p_rm = sub.add_parser("rm", help="Delete a knowledge node")
+    p_rm.add_argument("path")
+
+    sub.add_parser("status", help="Show mode, active model, and embedding queue stats")
+
+    p_embed = sub.add_parser("embed", help="Embed pending/stale nodes for active model")
+    p_embed.add_argument("--scope", default=None)
+    p_embed.add_argument("--limit", type=int, default=50)
+
+    p_cfg = sub.add_parser("config", help="Get or set configuration options")
+    cfg_sub = p_cfg.add_subparsers(dest="cfg_action", required=True)
+    p_cfg_get = cfg_sub.add_parser("get")
+    p_cfg_get.add_argument("key", choices=["vector_enabled", "active_model", "max_depth", "db_path"])
+    p_cfg_set = cfg_sub.add_parser("set")
+    p_cfg_set.add_argument("key", choices=["vector_enabled", "active_model", "max_depth"])
+    p_cfg_set.add_argument("value")
+
+    p_exp = sub.add_parser("export-prompt", help="Print or install client-agnostic agent instructions")
+    p_exp.add_argument("--target", choices=["antigravity", "claude", "cursor", "generic"], default="generic")
+    p_exp.add_argument("--install", action="store_true", help="Write prompt to target global/project rule file")
+
+    return parser
+
+
+def _open_service(cfg: KmemConfig) -> tuple[KnowledgeStore, KnowledgeService]:
+    store = KnowledgeStore(cfg.db_path, max_depth=cfg.max_depth)
+    return store, KnowledgeService(store, cfg)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    cfg_path = default_config_path()
+
+    try:
+        if args.command == "init":
+            cfg = load_config(cfg_path)
+            if args.model_dir and cfg.active_model in cfg.models:
+                cfg.models[cfg.active_model].model_dir = str(Path(args.model_dir).expanduser())
+            saved = save_config(cfg, cfg_path)
+            store = KnowledgeStore(cfg.db_path, max_depth=cfg.max_depth)
+            store.close()
+            print(f"initialized | config: {saved} | db: {cfg.db_path}")
+            return 0
+
+        if args.command == "export-prompt":
+            text = _load_prompt_text()
+            if args.install:
+                dest = _target_install_path(args.target)
+                if dest is None:
+                    print(text)
+                    return 0
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text, encoding="utf-8")
+                print(f"installed: {dest}")
+            else:
+                print(text)
+            return 0
+
+        cfg = load_config(cfg_path)
+
+        if args.command == "config":
+            if args.cfg_action == "get":
+                print(getattr(cfg, args.key))
+                return 0
+            if args.key == "vector_enabled":
+                val = args.value.strip().lower()
+                if val not in {"true", "false", "1", "0"}:
+                    raise ValidationError("vector_enabled must be true or false")
+                cfg.vector_enabled = val in {"true", "1"}
+            elif args.key == "active_model":
+                if args.value not in cfg.models:
+                    raise ValidationError(f"Unknown model: {args.value}")
+                cfg.active_model = args.value
+            elif args.key == "max_depth":
+                depth = int(args.value)
+                if not 1 <= depth <= 8:
+                    raise ValidationError("max_depth must be between 1 and 8")
+                cfg.max_depth = depth
+            save_config(cfg, cfg_path)
+            print(f"{args.key}={getattr(cfg, args.key)}")
+            return 0
+
+        store, svc = _open_service(cfg)
+        try:
+            if args.command == "ls":
+                print(format_ls(svc.ls(args.prefix), args.prefix))
+                return 0
+
+            if args.command == "put":
+                if args.image_path and args.file_path:
+                    raise ValidationError("Specify only one of --file or --image.")
+                if args.image_path:
+                    kind: NodeKind = "image_ref"
+                    fpath = args.image_path
+                    if args.content is not None:
+                        raise ValidationError("--image cannot be combined with --content.")
+                elif args.file_path:
+                    kind = "file_ref"
+                    fpath = args.file_path
+                else:
+                    kind = "inline"
+                    fpath = None
+                tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+                node = svc.put(
+                    path=args.path,
+                    kind=kind,
+                    summary=args.summary,
+                    content=args.content,
+                    file_path=fpath,
+                    tags=tags,
+                )
+                print(f"saved: {node.path} ({node.kind})")
+                return 0
+
+            if args.command == "get":
+                node = svc.get(args.path)
+                if node is None:
+                    print(f"not found: {args.path}", file=sys.stderr)
+                    return 1
+                print(format_node(node))
+                return 0
+
+            if args.command == "search":
+                mode: SearchMode = args.mode
+                hits = svc.search(args.query, scope=args.scope, mode=mode, k=args.k)
+                print(format_search_hits(hits))
+                return 0
+
+            if args.command == "rm":
+                removed = svc.rm(args.path)
+                print(f"removed: {args.path}" if removed else f"not found: {args.path}")
+                return 0 if removed else 1
+
+            if args.command == "status":
+                stats = svc.status()
+                print(format_status(stats, cfg.vector_enabled, cfg.active_model))
+                return 0
+
+            if args.command == "embed":
+                res = svc.embed_pending(scope=args.scope, limit=args.limit)
+                print(format_embed_result(res))
+                return 0
+        finally:
+            store.close()
+
+    except (ValidationError, SecurityError, FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
