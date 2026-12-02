@@ -66,6 +66,34 @@ def test_ensure_secure_dir_and_file(tmp_path: Path) -> None:
     assert stat.S_IMODE(f.stat().st_mode) == 0o600
 
 
+def test_ensure_secure_dir_does_not_chmod_existing_directory(tmp_path: Path) -> None:
+    existing = tmp_path / "shared_dir"
+    existing.mkdir(mode=0o755)
+    os.chmod(existing, 0o755)
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+
+    ensure_secure_dir(existing)
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+
+
+def test_default_models_are_portable_and_respect_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kmem.config import default_models
+
+    monkeypatch.delenv("KMEM_MODELS_DIR", raising=False)
+    models = default_models()
+    for spec in models.values():
+        assert "/d/tools/" not in spec.model_dir
+
+    custom_dir = tmp_path / "my_models"
+    monkeypatch.setenv("KMEM_MODELS_DIR", str(custom_dir))
+    models_env = default_models()
+    assert models_env["embeddinggemma-2-q4"].model_dir == str(
+        custom_dir / "embeddinggemma-2-q4"
+    )
+
+
 def test_validate_virtual_path_valid_and_invalid() -> None:
     from kmem.security import ValidationError, validate_virtual_path
 
@@ -139,12 +167,13 @@ def test_check_no_secrets_blocks_keys_and_allows_normal_text() -> None:
     from kmem.security import SecurityError, check_no_secrets
 
     check_no_secrets("Normal note about Python and SQLite FTS5.")
-    for secret in [
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
-        "token is ghp_1234567890abcdef1234567890abcdef1234",
-        "key=sk-proj-abcdefghijklmnopqrstuvwxyz123456",
-        "google=AIzaSyDummyKeyValue1234567890abcdefghijk",
-        "aws=AKIAIOSFODNN7EXAMPLE",
-    ]:
+    dummy_secrets = [
+        "-----BEGIN OPENSSH " + "PRIVATE KEY-----\ndummy\n-----END OPENSSH " + "PRIVATE KEY-----",
+        "token is ghp_" + "0" * 36,
+        "key=sk-proj-" + "a" * 32,
+        "google=AIza" + "0" * 36,
+        "aws=AKIA" + "0" * 16,
+    ]
+    for secret in dummy_secrets:
         with pytest.raises(SecurityError):
             check_no_secrets(secret)

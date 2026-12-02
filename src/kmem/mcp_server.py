@@ -93,7 +93,12 @@ def tool_embed(scope: str | None = None, limit: int = 50) -> str:
 
 
 def create_mcp_server():
-    from mcp.server.fastmcp import FastMCP
+    try:
+        from mcp.server.fastmcp import FastMCP
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            'MCP dependency missing. Install with: pip install "kmem[mcp]"'
+        ) from exc
 
     mcp = FastMCP("kmem")
     mcp.tool(name="kmem_ls")(tool_ls)
@@ -106,7 +111,13 @@ def create_mcp_server():
 
 
 def main() -> None:
-    server = create_mcp_server()
+    import sys
+
+    try:
+        server = create_mcp_server()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
     server.run(transport="stdio")
 
 

@@ -56,10 +56,26 @@ uv venv --python 3.12 --seed
 `kmem` works immediately in FTS5 mode without any model files. To enable Vector / Hybrid search:
 
 1. Download an ONNX embedding model (for example `onnx-community/embeddinggemma-2-ONNX`, `onnx-community/embeddinggemma-300m-ONNX`, or `intfloat/multilingual-e5-small` ONNX) into a local folder containing `tokenizer.json` and the `.onnx` file.
-2. Initialize `kmem` and point it to your model directory:
+2. Initialize `kmem` and point it to your models base directory (or set `KMEM_MODELS_DIR`):
+   ```bash
+   kmem init --models-dir /path/to/local_ai_models
+   ```
+   Or override only the active model:
    ```bash
    kmem init --model-dir /path/to/embeddinggemma-2-q4
    ```
+
+### Default Storage Locations by OS
+
+`kmem` separates the repository location from user config and data directories:
+
+| OS | Config (`config.toml`) | Data (`knowledge.db` & `models/`) |
+| :--- | :--- | :--- |
+| **Linux** | `~/.config/kmem/` *(or `$XDG_CONFIG_HOME/kmem`)* | `~/.local/share/kmem/` *(or `$XDG_DATA_HOME/kmem`)* |
+| **macOS** | `~/Library/Application Support/kmem/` | `~/Library/Application Support/kmem/` |
+| **Windows** | `%APPDATA%\kmem\` | `%LOCALAPPDATA%\kmem\` |
+
+Override at any time via `KMEM_CONFIG_PATH`, `KMEM_DB_PATH`, and `KMEM_MODELS_DIR`.
 
 ---
 
@@ -105,6 +121,8 @@ kmem config set vector_enabled true
 ```
 `kmem search "<query>" --mode auto` will then combine **FTS5 + Cosine Similarity** using **Reciprocal Rank Fusion (RRF)**.
 
+> **Scale Note:** Hybrid vector similarity is computed in memory over the active model/scope's vectors (`node_vectors`), which is fast and dependency-free for personal knowledge bases (hundreds to a few thousand nodes). For very large corpora, filter searches with `--scope <prefix>` or use FTS5-only mode.
+
 ---
 
 ## Usage Examples
@@ -136,13 +154,13 @@ kmem status
 
 ## Security & Data Protection
 
-`kmem` is built for personal and sensitive local workflows:
+`kmem` is built for personal local workflows, with explicit boundaries:
 1. **Zero Network Egress:** No telemetry, no external API calls, no cloud syncing.
-2. **Strict File Permissions:** Config (`~/.config/kmem/config.toml`) and SQLite database (`~/.local/share/kmem/knowledge.db`) are stored under `0700` directories with `0600` owner-only file permissions.
-3. **Path Traversal Guard:** Virtual paths reject `..`, control characters, and depth > 4.
-4. **Sensitive File Reference Guard:** Blocks `--file` and `--image` references pointing to `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `/etc`, `/proc`, `/sys`, `/root`, and optionally enforces `allowed_file_roots` in `config.toml`.
-5. **Secret Guard:** Scans `summary` and `content` before saving and blocks private keys, GitHub tokens, AWS keys, and API keys (`allow_secrets = false` by default).
-6. **FTS5 Query Sanitization:** Safely quotes user/agent queries so symbols like `C++`, `foo:bar`, or unclosed quotes cannot crash SQLite.
+2. **Owner-Only Permissions (POSIX):** Directories newly created by `kmem` receive `0700` and config/database files receive `0600` (existing parent directories such as `/tmp` or shared folders are never modified). Because local AI agents run under your OS user account, they share owner access without per-agent grants.
+3. **Path Traversal Guard:** Virtual paths reject `..`, control characters, uppercase/whitespace, and depth > 4.
+4. **File Reference Guard (Denylist + Optional Allowlist):** Blocks `--file` and `--image` references to `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `/etc`, `/proc`, `/sys`, and `/root`. For strict sandboxing, configure `allowed_file_roots` in `config.toml` (remember `kmem` stores path references and does not enforce OS-level agent file sandboxing on its own).
+5. **Secret Guard:** Scans `summary`, `content`, `tags`, and `file_path` before saving and blocks private keys, GitHub tokens, AWS keys, and API keys (`allow_secrets = false` by default).
+6. **FTS5 Query Sanitization:** Safely quotes queries so symbols like `C++`, `foo:bar`, or unclosed quotes cannot trigger SQLite FTS syntax errors.
 7. **Stdio-Only MCP:** `kmem-mcp` communicates exclusively over local `stdio` (never opens network ports).
 
 ---

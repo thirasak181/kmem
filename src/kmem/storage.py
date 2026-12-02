@@ -16,7 +16,12 @@ def _utc_now() -> str:
 
 
 def compute_content_hash(summary: str, content: str | None, tags: list[str]) -> str:
-    canonical = f"{summary}\n{content or ''}\n{' '.join(tags)}"
+    canonical = json.dumps(
+        {"summary": summary, "content": content or "", "tags": tags},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -33,54 +38,61 @@ class KnowledgeStore:
         ensure_secure_file(db_path)
 
     def _init_schema(self) -> None:
-        self._conn.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=NORMAL;
-            PRAGMA foreign_keys=ON;
-            PRAGMA busy_timeout=5000;
+        try:
+            self._conn.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                PRAGMA synchronous=NORMAL;
+                PRAGMA foreign_keys=ON;
+                PRAGMA busy_timeout=5000;
 
-            CREATE TABLE IF NOT EXISTS nodes (
-                path TEXT PRIMARY KEY,
-                root TEXT NOT NULL,
-                parent TEXT NOT NULL,
-                depth INTEGER NOT NULL,
-                kind TEXT NOT NULL CHECK(kind IN ('inline', 'file_ref', 'image_ref')),
-                summary TEXT NOT NULL,
-                content TEXT,
-                file_path TEXT,
-                tags_json TEXT NOT NULL DEFAULT '[]',
-                content_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS nodes (
+                    path TEXT PRIMARY KEY,
+                    root TEXT NOT NULL,
+                    parent TEXT NOT NULL,
+                    depth INTEGER NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('inline', 'file_ref', 'image_ref')),
+                    summary TEXT NOT NULL,
+                    content TEXT,
+                    file_path TEXT,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    content_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_nodes_root ON nodes(root);
-            CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent);
+                CREATE INDEX IF NOT EXISTS idx_nodes_root ON nodes(root);
+                CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent);
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
-                path UNINDEXED,
-                summary,
-                content,
-                tags,
-                tokenize='unicode61'
-            );
+                CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+                    path UNINDEXED,
+                    summary,
+                    content,
+                    tags,
+                    tokenize='unicode61'
+                );
 
-            CREATE TABLE IF NOT EXISTS node_vectors (
-                path TEXT NOT NULL,
-                model_id TEXT NOT NULL,
-                dim INTEGER NOT NULL,
-                content_hash TEXT NOT NULL,
-                vector BLOB NOT NULL,
-                embedded_at TEXT NOT NULL,
-                PRIMARY KEY (path, model_id),
-                FOREIGN KEY (path) REFERENCES nodes(path) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS node_vectors (
+                    path TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    vector BLOB NOT NULL,
+                    embedded_at TEXT NOT NULL,
+                    PRIMARY KEY (path, model_id),
+                    FOREIGN KEY (path) REFERENCES nodes(path) ON DELETE CASCADE
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_vectors_model ON node_vectors(model_id);
-            """
-        )
-        self._conn.commit()
+                CREATE INDEX IF NOT EXISTS idx_vectors_model ON node_vectors(model_id);
+                """
+            )
+            self._conn.commit()
+        except sqlite3.OperationalError as exc:
+            if "fts5" in str(exc).lower():
+                raise RuntimeError(
+                    "SQLite FTS5 extension is required by kmem but not available in this Python/SQLite build."
+                ) from exc
+            raise
 
     def close(self) -> None:
         self._conn.close()

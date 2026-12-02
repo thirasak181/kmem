@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.resources
 import sys
 from pathlib import Path
 
@@ -39,6 +40,12 @@ You have access to a 100% local, hierarchical knowledge base via `kmem` (or `kme
 
 
 def _load_prompt_text() -> str:
+    try:
+        res = importlib.resources.files("kmem").joinpath("prompts/agent-instructions.md")
+        if res.is_file():
+            return res.read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError):
+        pass
     pkg_prompt = Path(__file__).resolve().parents[2] / "prompts" / "agent-instructions.md"
     if pkg_prompt.exists():
         return pkg_prompt.read_text(encoding="utf-8")
@@ -63,7 +70,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init", help="Initialize secure config and SQLite database")
-    p_init.add_argument("--model-dir", default=None, help="Override path to embeddinggemma-2-q4 directory")
+    p_init.add_argument("--model-dir", default=None, help="Override path for active model directory")
+    p_init.add_argument("--models-dir", default=None, help="Base directory containing model subdirectories")
 
     p_ls = sub.add_parser("ls", help="List layer nodes under prefix")
     p_ls.add_argument("prefix", nargs="?", default="")
@@ -122,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             cfg = load_config(cfg_path)
+            if args.models_dir:
+                base_models = Path(args.models_dir).expanduser()
+                for model_id, spec in cfg.models.items():
+                    spec.model_dir = str(base_models / model_id)
             if args.model_dir and cfg.active_model in cfg.models:
                 cfg.models[cfg.active_model].model_dir = str(Path(args.model_dir).expanduser())
             saved = save_config(cfg, cfg_path)
@@ -231,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             store.close()
 
-    except (ValidationError, SecurityError, FileNotFoundError, ValueError) as exc:
+    except (ValidationError, SecurityError, FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

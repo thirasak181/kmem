@@ -31,7 +31,13 @@ def test_onnx_embedder_lazy_does_not_import_until_called(tmp_path: Path) -> None
 
 @pytest.mark.local_model
 def test_gemma2_text_only_real_onnx_embedding() -> None:
+    import os
+
     spec = default_models()["embeddinggemma-2-q4"]
+    if not os.environ.get("KMEM_MODELS_DIR"):
+        fallback = Path("/d/tools/local_ai_models/embeddinggemma-2-q4")
+        if fallback.exists():
+            spec.model_dir = str(fallback)
     model_path = Path(spec.model_dir) / spec.onnx_file
     if not model_path.exists():
         pytest.skip("Local embeddinggemma-2-q4 ONNX model not present")
@@ -121,4 +127,25 @@ def test_knowledge_service_cpu_saving_and_hybrid_rrf(tmp_path: Path) -> None:
     hits_hybrid = svc.search("ภาษี", mode="auto", k=3)
     assert hits_hybrid[0].path == "finance/tax/2026"
     assert hits_hybrid[0].source in {"vector", "hybrid"}
+    store.close()
+
+
+def test_knowledge_service_blocks_secrets_in_tags_and_file_path(tmp_path: Path) -> None:
+    from kmem.config import KmemConfig
+    from kmem.search import KnowledgeService
+    from kmem.security import SecurityError
+    from kmem.storage import KnowledgeStore
+
+    cfg = KmemConfig(db_path=tmp_path / "k.db")
+    store = KnowledgeStore(cfg.db_path)
+    svc = KnowledgeService(store, cfg)
+
+    with pytest.raises(SecurityError):
+        svc.put("user/bad-tag", "inline", "tag test", content="ok", tags=["ghp_" + "0" * 36])
+
+    bad_file = tmp_path / ("sk-proj-" + "a" * 32 + ".txt")
+    bad_file.write_text("dummy", encoding="utf-8")
+    with pytest.raises(SecurityError):
+        svc.put("user/bad-path", "file_ref", "path test", file_path=str(bad_file))
+
     store.close()

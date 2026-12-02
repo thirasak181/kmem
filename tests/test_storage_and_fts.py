@@ -130,3 +130,14 @@ def test_embedding_status_queue_pending_embedded_stale_and_model_switch(tmp_path
     # New model -> pending for new model without touching old model's rows
     assert store.get_stats("e5-small-onnx") == {"total": 1, "embedded": 0, "pending": 1, "stale": 0}
     store.close()
+
+
+def test_content_hash_distinguishes_field_newlines(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    n1 = store.put("notes/newline", "inline", summary="a\nb", content="c", tags=["x"])
+    store.upsert_vector("notes/newline", "embeddinggemma-2-q4", 4, n1.content_hash, b"\x00" * 16)
+
+    n2 = store.put("notes/newline", "inline", summary="a", content="b\nc", tags=["x"])
+    assert n1.content_hash != n2.content_hash
+    assert store.get_stats("embeddinggemma-2-q4") == {"total": 1, "embedded": 0, "pending": 0, "stale": 1}
+    store.close()

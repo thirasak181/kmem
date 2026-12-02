@@ -75,6 +75,10 @@ class KnowledgeService:
             check_no_secrets(summary)
             if content:
                 check_no_secrets(content)
+            for tag in tags or []:
+                check_no_secrets(tag)
+            if file_path is not None:
+                check_no_secrets(file_path)
 
         resolved_file: str | None = None
         if file_path is not None:

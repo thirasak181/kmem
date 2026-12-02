@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  core-only:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install core package and pytest
+        run: pip install -e ".[dev]"
+      - name: Run core-only tests (no vector/mcp extras)
+        run: |
+          pytest -v \
+            --ignore=tests/test_mcp_server.py \
+            -m "not local_model" \
+            -k "not hybrid_rrf"
+      - name: Verify friendly error when vector extra is missing
+        run: |
+          TMP=$(mktemp -d)
+          export KMEM_CONFIG_PATH="$TMP/config.toml"
+          export KMEM_DB_PATH="$TMP/knowledge.db"
+          kmem init
+          kmem put user/test --summary "hello" --content "world"
+          kmem search "hello" --mode fts
+          if kmem embed 2>"$TMP/err.txt"; then exit 1; fi
+          grep -q 'kmem\[vector\]' "$TMP/err.txt"
+
+  full-and-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install all extras and build tools
+        run: pip install -e ".[dev,vector,mcp]" build
+      - name: Run test suite
+        run: pytest -v -m "not local_model"
+      - name: Build sdist and wheel
+        run: python -m build --no-isolation

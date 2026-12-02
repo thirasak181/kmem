@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,30 +9,53 @@ from pathlib import Path
 from kmem.models import ModelSpec
 
 
+def default_config_dir() -> Path:
+    if env_xdg := os.environ.get("XDG_CONFIG_HOME"):
+        return Path(env_xdg).expanduser() / "kmem"
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        return base.expanduser() / "kmem"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "kmem"
+    return Path.home() / ".config" / "kmem"
+
+
+def default_data_dir() -> Path:
+    if env_xdg := os.environ.get("XDG_DATA_HOME"):
+        return Path(env_xdg).expanduser() / "kmem"
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return base.expanduser() / "kmem"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "kmem"
+    return Path.home() / ".local" / "share" / "kmem"
+
+
 def default_config_path() -> Path:
-    env_path = os.environ.get("KMEM_CONFIG_PATH")
-    if env_path:
+    if env_path := os.environ.get("KMEM_CONFIG_PATH"):
         return Path(env_path).expanduser()
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
-    return base / "kmem" / "config.toml"
+    return default_config_dir() / "config.toml"
 
 
 def default_db_path() -> Path:
-    env_path = os.environ.get("KMEM_DB_PATH")
-    if env_path:
+    if env_path := os.environ.get("KMEM_DB_PATH"):
         return Path(env_path).expanduser()
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
-    return base / "kmem" / "knowledge.db"
+    return default_data_dir() / "knowledge.db"
 
 
-def default_models() -> dict[str, ModelSpec]:
+def default_models_dir() -> Path:
+    if env_models := os.environ.get("KMEM_MODELS_DIR"):
+        return Path(env_models).expanduser()
+    return default_data_dir() / "models"
+
+
+def default_models(models_dir: Path | None = None) -> dict[str, ModelSpec]:
+    base = (models_dir if models_dir is not None else default_models_dir()).expanduser()
     return {
         "embeddinggemma-2-q4": ModelSpec(
             model_id="embeddinggemma-2-q4",
             backend="onnx_local",
-            model_dir="/d/tools/local_ai_models/embeddinggemma-2-q4",
+            model_dir=str(base / "embeddinggemma-2-q4"),
             onnx_file="onnx/model_q4.onnx",
             tokenizer_file="tokenizer.json",
             dim=768,
@@ -42,7 +66,7 @@ def default_models() -> dict[str, ModelSpec]:
         "embeddinggemma-300m-q4": ModelSpec(
             model_id="embeddinggemma-300m-q4",
             backend="onnx_local",
-            model_dir="/d/tools/local_ai_models/embeddinggemma-300m-q4",
+            model_dir=str(base / "embeddinggemma-300m-q4"),
             onnx_file="onnx/model_q4.onnx",
             tokenizer_file="tokenizer.json",
             dim=768,
@@ -53,7 +77,7 @@ def default_models() -> dict[str, ModelSpec]:
         "e5-small-onnx": ModelSpec(
             model_id="e5-small-onnx",
             backend="onnx_local",
-            model_dir="/d/tools/local_ai_models/e5-small-onnx",
+            model_dir=str(base / "e5-small-onnx"),
             onnx_file="onnx/model_quantized.onnx",
             tokenizer_file="tokenizer.json",
             dim=384,
@@ -78,14 +102,25 @@ class KmemConfig:
 
 
 def ensure_secure_dir(path: Path) -> None:
-    """Create directory if missing and enforce owner-only 0700 permissions."""
-    path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, 0o700)
+    """Create missing directories and apply 0700 ONLY to directories kmem newly creates."""
+    if path.exists():
+        return
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        if os.name == "posix":
+            os.chmod(directory, 0o700)
 
 
 def ensure_secure_file(path: Path) -> None:
-    """Enforce owner-only 0600 permissions on an existing file."""
-    if path.exists():
+    """Enforce owner-only 0600 permissions on an existing file on POSIX."""
+    if os.name == "posix" and path.exists():
         os.chmod(path, 0o600)
 
 
@@ -146,7 +181,7 @@ def _toml_str(val: str) -> str:
 
 
 def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
-    """Persist config as TOML with 0700 directory and 0600 file permissions."""
+    """Persist config as TOML with 0700 (newly created dirs) and 0600 file permissions."""
     path = config_path if config_path is not None else default_config_path()
     ensure_secure_dir(path.parent)
 

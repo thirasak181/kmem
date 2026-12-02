@@ -30,9 +30,14 @@ class OnnxLocalEmbedder:
     def _load(self) -> None:
         if self._session is not None:
             return
-        import numpy as np
-        import onnxruntime as ort
-        from tokenizers import Tokenizer
+        try:
+            import numpy as np
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                'Vector dependencies missing. Install with: pip install "kmem[vector]"'
+            ) from exc
 
         model_dir = Path(self.spec.model_dir).expanduser()
         onnx_path = model_dir / self.spec.onnx_file
