@@ -64,3 +64,87 @@ def test_ensure_secure_dir_and_file(tmp_path: Path) -> None:
     ensure_secure_file(f)
     assert stat.S_IMODE(d.stat().st_mode) == 0o700
     assert stat.S_IMODE(f.stat().st_mode) == 0o600
+
+
+def test_validate_virtual_path_valid_and_invalid() -> None:
+    from kmem.security import ValidationError, validate_virtual_path
+
+    assert validate_virtual_path("user/prefs") == "user/prefs"
+    assert validate_virtual_path("/finance/tax/2026/") == "finance/tax/2026"
+    assert validate_virtual_path("projects/kmem/schema/chunks-table") == "projects/kmem/schema/chunks-table"
+
+    for bad in [
+        "",
+        "/",
+        "../etc",
+        "user/../secret",
+        "a/b/c/d/e",
+        "User/Prefs",
+        "user/my prefs",
+        "user/bad$char",
+        "-leading/dash",
+    ]:
+        with pytest.raises(ValidationError):
+            validate_virtual_path(bad)
+
+
+def test_validate_local_file_path_blocks_sensitive_paths(tmp_path: Path) -> None:
+    from kmem.security import SecurityError, validate_local_file_path
+
+    safe_file = tmp_path / "note.md"
+    safe_file.write_text("hello", encoding="utf-8")
+    assert validate_local_file_path(str(safe_file)) == safe_file.resolve()
+
+    for sensitive in [
+        "~/.ssh/id_rsa",
+        "~/.gnupg/secring.gpg",
+        "~/.aws/credentials",
+        "/etc/passwd",
+        "/proc/self/environ",
+        "/sys/kernel/notes",
+        "/root/.bashrc",
+    ]:
+        with pytest.raises(SecurityError):
+            validate_local_file_path(sensitive)
+
+
+def test_validate_local_file_path_enforces_allowed_roots(tmp_path: Path) -> None:
+    from kmem.security import SecurityError, validate_local_file_path
+
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    f_in = allowed / "ok.txt"
+    f_out = outside / "nope.txt"
+    f_in.write_text("1", encoding="utf-8")
+    f_out.write_text("2", encoding="utf-8")
+
+    assert validate_local_file_path(str(f_in), allowed_roots=[allowed]) == f_in.resolve()
+    with pytest.raises(SecurityError):
+        validate_local_file_path(str(f_out), allowed_roots=[allowed])
+
+
+def test_sanitize_fts_query_handles_special_chars() -> None:
+    from kmem.security import sanitize_fts_query
+
+    assert sanitize_fts_query("C++ foo:bar \"unclosed AND OR NEAR") != ""
+    assert sanitize_fts_query("   ") == ""
+    q = sanitize_fts_query("ลดหย่อนภาษี 2026")
+    assert "ลดหย่อนภาษี" in q
+    assert "2026" in q
+
+
+def test_check_no_secrets_blocks_keys_and_allows_normal_text() -> None:
+    from kmem.security import SecurityError, check_no_secrets
+
+    check_no_secrets("Normal note about Python and SQLite FTS5.")
+    for secret in [
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+        "token is ghp_1234567890abcdef1234567890abcdef1234",
+        "key=sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+        "google=AIzaSyDummyKeyValue1234567890abcdefghijk",
+        "aws=AKIAIOSFODNN7EXAMPLE",
+    ]:
+        with pytest.raises(SecurityError):
+            check_no_secrets(secret)
