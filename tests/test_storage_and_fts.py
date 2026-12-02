@@ -64,9 +64,9 @@ def test_store_crud_all_kinds_and_permissions(tmp_path: Path) -> None:
     assert fetched.summary == "ชอบตอบสั้นๆ ภาษาไทย และแยกไฟล์ชัดเจน"
     assert fetched.tags == ["style", "thai"]
 
-    assert store.delete("finance/receipts/dec") is True
+    assert store.delete("finance/receipts/dec") == 1
     assert store.get("finance/receipts/dec") is None
-    assert store.delete("finance/receipts/dec") is False
+    assert store.delete("finance/receipts/dec") == 0
     store.close()
 
 
@@ -201,4 +201,37 @@ def test_content_hash_distinguishes_kind_and_file_path(
         "pending": 0,
         "stale": 1,
     }
+    store.close()
+
+
+def test_list_children_auto_collapse_depth_and_recursive_delete(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.put("projects/tenth-toll/overview", "inline", "Overview", content="Game")
+    store.put("projects/tenth-toll/tech", "inline", "Tech", content="Canvas")
+    store.put("projects/tenth-toll/done", "inline", "Done", content="57 tests")
+    store.put("user/prefs/style", "inline", "Style", content="Thai")
+
+    # Single-branch chain projects -> projects/tenth-toll collapses in 1 call
+    roots = {item["name"]: item for item in store.list_children("")}
+    assert roots["projects"]["path"] == "projects/tenth-toll"
+    assert roots["projects"]["count"] == 3
+    assert roots["projects"]["is_leaf"] is False
+
+    # Single-leaf branch collapses all the way to the leaf
+    assert roots["user"]["path"] == "user/prefs/style"
+    assert roots["user"]["is_leaf"] is True
+    assert roots["user"]["summary"] == "Style"
+
+    # depth=2 includes children under collapsed directories
+    deep = store.list_children("", depth=2)
+    deep_paths = [str(item["path"]) for item in deep]
+    assert "projects/tenth-toll" in deep_paths
+    assert "projects/tenth-toll/overview" in deep_paths
+    assert "projects/tenth-toll/tech" in deep_paths
+
+    # Recursive delete removes whole subtree
+    deleted = store.delete("projects/tenth-toll", recursive=True)
+    assert deleted == 3
+    assert store.list_children("projects") == []
+    assert store.get("user/prefs/style") is not None
     store.close()

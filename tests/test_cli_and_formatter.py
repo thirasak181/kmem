@@ -58,6 +58,30 @@ def test_formatter_compact_output_no_uuids() -> None:
     assert "processed: 2 | remaining: 1" in emb_out
 
 
+def test_formatter_truncates_long_summary_in_ls_and_search_but_not_get() -> None:
+    from kmem.formatter import format_nodes
+
+    long_summary = "x" * 300
+    ls_out = format_ls(
+        [{"name": "note", "path": "user/note", "count": 1, "is_leaf": True, "summary": long_summary, "kind": "inline"}]
+    )
+    assert len(ls_out) < 180
+    assert ls_out.endswith("...")
+
+    search_out = format_search_hits(
+        [SearchHit(path="user/note", kind="inline", summary=long_summary, snippet="snip", score=0.5, source="fts")]
+    )
+    assert "..." in search_out
+    assert len(search_out) < 180
+
+    node = KnowledgeNode(path="user/note", kind="inline", summary=long_summary, content="body")
+    assert long_summary in format_node(node)
+
+    batch_out = format_nodes([("user/note", node), ("user/missing", None)])
+    assert "path: user/note" in batch_out
+    assert "not found: user/missing" in batch_out
+
+
 def test_cli_full_workflow_and_lazy_import(tmp_path: Path) -> None:
     from kmem.cli import main
 

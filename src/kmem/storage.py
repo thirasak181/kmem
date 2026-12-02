@@ -226,15 +226,27 @@ class KnowledgeStore:
         ).fetchone()
         return self._row_to_node(row) if row else None
 
-    def delete(self, path: str) -> bool:
+    def delete(self, path: str, recursive: bool = False) -> int:
         norm_path = validate_virtual_path(path, max_depth=self.max_depth)
         with self._conn:
-            cur = self._conn.execute("DELETE FROM nodes WHERE path = ?", (norm_path,))
-            self._conn.execute("DELETE FROM nodes_fts WHERE path = ?", (norm_path,))
-        return cur.rowcount > 0
+            if recursive:
+                cur = self._conn.execute(
+                    "DELETE FROM nodes WHERE path = ? OR path LIKE ?",
+                    (norm_path, f"{norm_path}/%"),
+                )
+                self._conn.execute(
+                    "DELETE FROM nodes_fts WHERE path = ? OR path LIKE ?",
+                    (norm_path, f"{norm_path}/%"),
+                )
+            else:
+                cur = self._conn.execute("DELETE FROM nodes WHERE path = ?", (norm_path,))
+                self._conn.execute("DELETE FROM nodes_fts WHERE path = ?", (norm_path,))
+        return int(cur.rowcount)
 
-    def list_children(self, prefix: str = "") -> list[dict[str, object]]:
-        """List immediate children at one layer below prefix (or roots if empty)."""
+    def list_children(
+        self, prefix: str = "", depth: int = 1, collapse: bool = True
+    ) -> list[dict[str, object]]:
+        """List children below prefix, auto-collapsing single-branch chains."""
         clean = prefix.strip().strip("/")
         if clean:
             clean = validate_virtual_path(clean, max_depth=self.max_depth)
@@ -250,6 +262,7 @@ class KnowledgeStore:
             prefix_depth = 0
 
         buckets: dict[str, dict[str, object]] = {}
+        bucket_rows: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
             parts = row["path"].split("/")
             if len(parts) <= prefix_depth:
@@ -268,12 +281,48 @@ class KnowledgeStore:
                 },
             )
             entry["count"] = int(entry["count"]) + 1
+            bucket_rows.setdefault(seg, []).append(row)
             if len(parts) == prefix_depth + 1:
                 entry["is_leaf"] = True
                 entry["summary"] = row["summary"]
                 entry["kind"] = row["kind"]
 
-        return list(buckets.values())
+        if collapse:
+            for seg, entry in buckets.items():
+                if entry["is_leaf"]:
+                    continue
+                sub_rows = bucket_rows[seg]
+                split_paths = [r["path"].split("/") for r in sub_rows]
+                min_len = min(len(p) for p in split_paths)
+                common_len = prefix_depth + 1
+                while common_len < min_len:
+                    candidate = split_paths[0][common_len]
+                    if all(p[common_len] == candidate for p in split_paths):
+                        common_len += 1
+                    else:
+                        break
+                if common_len > prefix_depth + 1:
+                    collapsed_path = "/".join(split_paths[0][:common_len])
+                    entry["path"] = collapsed_path
+                    if len(sub_rows) == 1 and len(split_paths[0]) == common_len:
+                        entry["is_leaf"] = True
+                        entry["summary"] = sub_rows[0]["summary"]
+                        entry["kind"] = sub_rows[0]["kind"]
+
+        max_lvl = max(1, min(depth, self.max_depth))
+        if max_lvl == 1:
+            return list(buckets.values())
+
+        expanded: list[dict[str, object]] = []
+        for entry in buckets.values():
+            expanded.append(entry)
+            if not entry["is_leaf"] or int(entry["count"]) > 1:
+                expanded.extend(
+                    self.list_children(
+                        str(entry["path"]), depth=max_lvl - 1, collapse=collapse
+                    )
+                )
+        return expanded
 
     def fts_search(
         self, query: str, scope: str | None = None, limit: int = 5

@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 import importlib.resources
+from typing import Annotated
+
+try:
+    from pydantic import Field
+except ModuleNotFoundError:  # pragma: no cover - optional [mcp] extra
+    Field = None  # type: ignore[assignment]
 
 from kmem.config import default_config_path, load_config
 from kmem.formatter import (
@@ -8,6 +14,7 @@ from kmem.formatter import (
     format_ls,
     format_models,
     format_node,
+    format_nodes,
     format_search_hits,
     format_status,
 )
@@ -19,10 +26,11 @@ from kmem.storage import KnowledgeStore
 
 _FALLBACK_INSTRUCTIONS = """100% local, hierarchical general-knowledge RAG (kmem).
 - Never load everything at once. Start with kmem_ls() or scoped kmem_search(query, scope=...).
-- Drill down progressively: kmem_ls -> kmem_search -> kmem_get(path).
-- Store user preferences/rules under user/...; projects under projects/<name>/...; create new roots (finance/, learning/, health/) as needed. Max depth = 4, lowercase a-z0-9_-.
-- Use kind='inline' for short notes, kind='file_ref' for existing files, kind='image_ref' for image paths + summary (never inline image binaries).
-- Respect CPU-saving mode: do not call kmem_embed unless requested."""
+- Pass a list to kmem_get(path=[...]) or kmem_search(query=[...]) to fetch multiple items in 1 call.
+- Put personal prefs/rules under user/...; work projects under projects/<name>/... (NOT under user/); other topics at root (finance/, learning/, health/). Max depth = 4, lowercase a-z0-9_-.
+- Keep summary <= 120 chars; put full details in content.
+- Use kind='inline' for short notes, kind='file_ref' for existing files, kind='image_ref' for image paths + summary.
+- When vector_enabled=true, kmem_put auto-embeds automatically; never call kmem_embed unless requested."""
 
 
 def _load_mcp_instructions() -> str:
@@ -48,18 +56,20 @@ def _with_service(fn):
         return f"error: {exc}"
 
 
-def tool_ls(prefix: str = "") -> str:
-    """List one hierarchy layer under prefix (or root domains if empty).
-
-    Use this first to discover available domains (user/, projects/, finance/, etc.)
-    before drilling deeper or running searches.
-    """
-    return _with_service(lambda svc, _cfg: format_ls(svc.ls(prefix), prefix))
+def tool_ls(prefix: str = "", depth: int = 1) -> str:
+    """List knowledge tree nodes under prefix, auto-collapsing single-branch chains."""
+    return _with_service(
+        lambda svc, _cfg: format_ls(svc.ls(prefix, depth=depth), prefix)
+    )
 
 
-def tool_get(path: str) -> str:
-    """Read full stored content or file_path for an exact virtual path (e.g. user/prefs/style)."""
+def tool_get(path: str | list[str]) -> str:
+    """Read full stored content or file_path for one path or a list of paths in 1 call."""
     def _run(svc: KnowledgeService, _cfg) -> str:
+        if isinstance(path, list):
+            if not path:
+                return "(empty path list)"
+            return format_nodes(svc.get_many(path))
         node = svc.get(path)
         return format_node(node) if node else f"not found: {path}"
     return _with_service(_run)
@@ -73,12 +83,7 @@ def tool_put(
     file_path: str | None = None,
     tags: list[str] | None = None,
 ) -> str:
-    """Store or update a knowledge node at a virtual path (max depth 4, lowercase a-z0-9_-).
-
-    - kind='inline': store short text notes/rules in content.
-    - kind='file_ref': store resolved path to an existing local file in file_path.
-    - kind='image_ref': store resolved image path in file_path + caption in summary (content must be None).
-    """
+    """Save or update a durable knowledge node (auto-embeds if vector_enabled=true)."""
     def _run(svc: KnowledgeService, _cfg) -> str:
         node = svc.put(
             path=path,
@@ -93,27 +98,27 @@ def tool_put(
 
 
 def tool_search(
-    query: str,
+    query: str | list[str],
     scope: str | None = None,
     mode: SearchMode = "auto",
     k: int = 5,
 ) -> str:
-    """Search knowledge nodes using SQLite FTS5 (default CPU-saving) or Hybrid FTS5+Vector RRF.
-
-    Pass scope (e.g. 'user', 'finance', 'projects/kmem') to narrow retrieval and save tokens.
-    """
-    return _with_service(
-        lambda svc, _cfg: format_search_hits(
-            svc.search(query=query, scope=scope, mode=mode, k=k)
-        )
-    )
-
-
-def tool_rm(path: str) -> str:
-    """Delete a knowledge node by exact virtual path."""
+    """Search knowledge base using FTS5 or Hybrid RRF. Accepts 1 query or a list of queries."""
     def _run(svc: KnowledgeService, _cfg) -> str:
-        removed = svc.rm(path)
-        return f"removed: {path}" if removed else f"not found: {path}"
+        queries = query if isinstance(query, list) else [query]
+        return format_search_hits(
+            svc.search_many(queries=queries, scope=scope, mode=mode, k=k)
+        )
+    return _with_service(_run)
+
+
+def tool_rm(path: str, recursive: bool = False) -> str:
+    """Delete one knowledge node or an entire subtree (when recursive=true)."""
+    def _run(svc: KnowledgeService, _cfg) -> str:
+        removed = svc.rm(path, recursive=recursive)
+        if removed == 0:
+            return f"not found: {path}"
+        return f"removed: {path} ({removed})"
     return _with_service(_run)
 
 
@@ -127,7 +132,7 @@ def tool_status() -> str:
 
 
 def tool_embed(scope: str | None = None, limit: int = 50) -> str:
-    """Vectorize pending/stale nodes locally using the active ONNX model (only run when requested)."""
+    """Vectorize ALREADY-SAVED pending/stale nodes (NOT for saving new data; use kmem_put to save)."""
     return _with_service(
         lambda svc, _cfg: format_embed_result(
             svc.embed_pending(scope=scope, limit=limit)
@@ -151,17 +156,147 @@ def create_mcp_server():
         raise RuntimeError(
             'MCP dependency missing. Install with: pip install "kmem[mcp]"'
         ) from exc
+    if Field is None:
+        raise RuntimeError(
+            'MCP dependency missing. Install with: pip install "kmem[mcp]"'
+        )
 
     instructions = _load_mcp_instructions()
     mcp = FastMCP(name="kmem", instructions=instructions)
-    mcp.tool(name="kmem_ls")(tool_ls)
-    mcp.tool(name="kmem_get")(tool_get)
-    mcp.tool(name="kmem_put")(tool_put)
-    mcp.tool(name="kmem_search")(tool_search)
-    mcp.tool(name="kmem_rm")(tool_rm)
-    mcp.tool(name="kmem_status")(tool_status)
-    mcp.tool(name="kmem_embed")(tool_embed)
-    mcp.tool(name="kmem_model_list")(tool_model_list)
+
+    @mcp.tool(name="kmem_ls")
+    def kmem_ls(
+        prefix: Annotated[
+            str,
+            Field(
+                description="Virtual path prefix to inspect (empty '' for roots: user/, projects/, finance/, etc.). Single-branch paths auto-collapse."
+            ),
+        ] = "",
+        depth: Annotated[
+            int,
+            Field(description="Layers to expand (1-4). Use depth=2 to overview subtrees in one call."),
+        ] = 1,
+    ) -> str:
+        """Browse knowledge hierarchy by layer (auto-collapses single-child folders). Start here instead of guessing paths."""
+        return tool_ls(prefix=prefix, depth=depth)
+
+    @mcp.tool(name="kmem_get")
+    def kmem_get(
+        path: Annotated[
+            str | list[str],
+            Field(
+                description="Exact virtual path (e.g. 'projects/app/arch') OR list of paths (e.g. ['p1', 'p2']) to read multiple nodes in 1 call."
+            ),
+        ],
+    ) -> str:
+        """Read full content or file_path for one or more exact virtual paths in a single call."""
+        return tool_get(path=path)
+
+    @mcp.tool(name="kmem_put")
+    def kmem_put(
+        path: Annotated[
+            str,
+            Field(
+                description="Virtual path (max depth 4, lowercase a-z0-9_-). Put personal prefs/rules under 'user/...', work projects under 'projects/<name>/...' (NOT under 'user/'), other topics at root like 'finance/...'."
+            ),
+        ],
+        summary: Annotated[
+            str,
+            Field(
+                description="Short 1-line summary (<=120 chars). Put full details in 'content', NOT in summary."
+            ),
+        ],
+        kind: Annotated[
+            NodeKind,
+            Field(
+                description="'inline' for notes in content, 'file_ref' for existing file_path, 'image_ref' for image file_path + caption in summary (no content)."
+            ),
+        ] = "inline",
+        content: Annotated[
+            str | None,
+            Field(description="Full text body for kind='inline'. Keep durable facts, decisions, and status; omit raw logs."),
+        ] = None,
+        file_path: Annotated[
+            str | None,
+            Field(description="Path to an existing local file (required for kind='file_ref' or 'image_ref')."),
+        ] = None,
+        tags: Annotated[
+            list[str] | None,
+            Field(description="Optional short lowercase keywords for cross-domain retrieval."),
+        ] = None,
+    ) -> str:
+        """Store or update durable knowledge in kmem (auto-embeds if vector_enabled=true)."""
+        return tool_put(
+            path=path,
+            summary=summary,
+            kind=kind,
+            content=content,
+            file_path=file_path,
+            tags=tags,
+        )
+
+    @mcp.tool(name="kmem_search")
+    def kmem_search(
+        query: Annotated[
+            str | list[str],
+            Field(
+                description="Search query string OR list of queries (e.g. ['blur scaling', 'integer']) to run and fuse in 1 call."
+            ),
+        ],
+        scope: Annotated[
+            str | None,
+            Field(description="Optional path prefix to narrow search (e.g. 'user', 'projects/myapp', 'finance')."),
+        ] = None,
+        mode: Annotated[
+            SearchMode,
+            Field(description="'auto' (recommended: uses Hybrid if vector_enabled=true else FTS5), 'fts', or 'hybrid'."),
+        ] = "auto",
+        k: Annotated[
+            int,
+            Field(description="Maximum results to return (default 5)."),
+        ] = 5,
+    ) -> str:
+        """Search knowledge base with FTS5 or Hybrid Vector+FTS5. Supports multiple queries in 1 call."""
+        return tool_search(query=query, scope=scope, mode=mode, k=k)
+
+    @mcp.tool(name="kmem_rm")
+    def kmem_rm(
+        path: Annotated[
+            str,
+            Field(description="Virtual path of the node or subtree root to delete."),
+        ],
+        recursive: Annotated[
+            bool,
+            Field(description="Set true to delete an entire folder/project subtree (path and all descendants)."),
+        ] = False,
+    ) -> str:
+        """Delete a single knowledge node or an entire subtree (recursive=true)."""
+        return tool_rm(path=path, recursive=recursive)
+
+    @mcp.tool(name="kmem_status")
+    def kmem_status() -> str:
+        """Show active search mode (fts-only vs hybrid-ready), active ONNX model, and pending/stale counts."""
+        return tool_status()
+
+    @mcp.tool(name="kmem_embed")
+    def kmem_embed(
+        scope: Annotated[
+            str | None,
+            Field(description="Optional virtual path prefix to limit vectorization."),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(description="Maximum pending/stale nodes to vectorize in this batch."),
+        ] = 50,
+    ) -> str:
+        """Vectorize ALREADY-SAVED pending/stale nodes only (NOT for saving new data; use kmem_put to save). Only call when explicitly requested."""
+        return tool_embed(scope=scope, limit=limit)
+
+    @mcp.tool(name="kmem_model_list")
+    def kmem_model_list() -> str:
+        """List configured local ONNX embedding models, active selection, and installation status."""
+        return tool_model_list()
+
     mcp.prompt(name="kmem_guide")(lambda: instructions)
     return mcp
 

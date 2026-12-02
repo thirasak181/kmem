@@ -56,11 +56,14 @@ class KnowledgeService:
             )
         return self._embedder_cache[target]
 
-    def ls(self, prefix: str = "") -> list[dict[str, object]]:
-        return self.store.list_children(prefix)
+    def ls(self, prefix: str = "", depth: int = 1) -> list[dict[str, object]]:
+        return self.store.list_children(prefix, depth=depth)
 
     def get(self, path: str) -> KnowledgeNode | None:
         return self.store.get(path)
+
+    def get_many(self, paths: list[str]) -> list[tuple[str, KnowledgeNode | None]]:
+        return [(p, self.store.get(p)) for p in paths]
 
     def put(
         self,
@@ -88,7 +91,7 @@ class KnowledgeService:
                 )
             )
 
-        return self.store.put(
+        node = self.store.put(
             path=path,
             kind=kind,
             summary=summary,
@@ -97,8 +100,27 @@ class KnowledgeService:
             tags=tags,
         )
 
-    def rm(self, path: str) -> bool:
-        return self.store.delete(path)
+        if self.config.vector_enabled:
+            try:
+                embedder = self._get_embedder(self.config.active_model)
+                vec_bytes = embedder.embed_texts(
+                    [_node_to_embed_text(node)], is_query=False
+                )[0]
+                self.store.upsert_vector(
+                    path=node.path,
+                    model_id=embedder.model_id,
+                    dim=embedder.dim,
+                    content_hash=node.content_hash,
+                    vector_bytes=vec_bytes,
+                )
+            except (FileNotFoundError, RuntimeError, ValueError):
+                # Keep node safely stored in FTS5 as pending if weights/deps are unavailable.
+                pass
+
+        return node
+
+    def rm(self, path: str, recursive: bool = False) -> int:
+        return self.store.delete(path, recursive=recursive)
 
     def status(self, model_id: str | None = None) -> dict[str, int]:
         target = model_id or self.config.active_model
@@ -182,6 +204,45 @@ class KnowledgeService:
                 )
             )
         return results
+
+    def search_many(
+        self,
+        queries: list[str],
+        scope: str | None = None,
+        mode: SearchMode = "auto",
+        k: int = 5,
+    ) -> list[SearchHit]:
+        clean_queries = [q.strip() for q in queries if q and q.strip()]
+        if not clean_queries:
+            return []
+        if len(clean_queries) == 1:
+            return self.search(clean_queries[0], scope=scope, mode=mode, k=k)
+
+        combined_scores: dict[str, float] = {}
+        best_meta: dict[str, SearchHit] = {}
+        per_query_k = max(k * 2, 10)
+
+        for q in clean_queries:
+            hits = self.search(q, scope=scope, mode=mode, k=per_query_k)
+            for rank, hit in enumerate(hits, start=1):
+                combined_scores[hit.path] = combined_scores.get(hit.path, 0.0) + (
+                    1.0 / (60 + rank)
+                ) + (hit.score * 0.1)
+                if hit.path not in best_meta or hit.score > best_meta[hit.path].score:
+                    best_meta[hit.path] = hit
+
+        ordered = sorted(combined_scores.items(), key=lambda kv: kv[1], reverse=True)[:k]
+        return [
+            SearchHit(
+                path=best_meta[p].path,
+                kind=best_meta[p].kind,
+                summary=best_meta[p].summary,
+                snippet=best_meta[p].snippet,
+                score=round(score, 4),
+                source=best_meta[p].source,
+            )
+            for p, score in ordered
+        ]
 
     def embed_pending(
         self,

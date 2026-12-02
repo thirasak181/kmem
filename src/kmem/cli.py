@@ -16,6 +16,7 @@ from kmem.formatter import (
     format_ls,
     format_models,
     format_node,
+    format_nodes,
     format_search_hits,
     format_status,
 )
@@ -74,6 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_ls = sub.add_parser("ls", help="List layer nodes under prefix")
     p_ls.add_argument("prefix", nargs="?", default="")
+    p_ls.add_argument("--depth", type=int, default=1, help="Layers to expand (1-4)")
 
     p_put = sub.add_parser("put", help="Create or update a knowledge node")
     p_put.add_argument("path", help="Virtual path (max depth 4, e.g. finance/tax/2026)")
@@ -83,17 +85,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_put.add_argument("--image", dest="image_path", default=None, help="Local image reference path")
     p_put.add_argument("--tags", default="", help="Comma-separated tags")
 
-    p_get = sub.add_parser("get", help="Read full details for a virtual path")
-    p_get.add_argument("path")
+    p_get = sub.add_parser("get", help="Read full details for one or more virtual paths")
+    p_get.add_argument("paths", nargs="+")
 
     p_search = sub.add_parser("search", help="Search knowledge base (FTS5 or Hybrid)")
-    p_search.add_argument("query")
+    p_search.add_argument("queries", nargs="+", help="One or more search queries")
     p_search.add_argument("--scope", default=None, help="Restrict to virtual path prefix")
     p_search.add_argument("--mode", choices=["auto", "fts", "hybrid"], default="auto")
     p_search.add_argument("--k", type=int, default=5)
 
-    p_rm = sub.add_parser("rm", help="Delete a knowledge node")
+    p_rm = sub.add_parser("rm", help="Delete a knowledge node or subtree")
     p_rm.add_argument("path")
+    p_rm.add_argument("-r", "--recursive", action="store_true", help="Delete path and all descendants")
 
     sub.add_parser("status", help="Show mode, active model, and embedding queue stats")
 
@@ -211,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         store, svc = _open_service(cfg)
         try:
             if args.command == "ls":
-                print(format_ls(svc.ls(args.prefix), args.prefix))
+                print(format_ls(svc.ls(args.prefix, depth=args.depth), args.prefix))
                 return 0
 
             if args.command == "put":
@@ -241,23 +244,32 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "get":
-                node = svc.get(args.path)
-                if node is None:
-                    print(f"not found: {args.path}", file=sys.stderr)
-                    return 1
-                print(format_node(node))
-                return 0
+                if len(args.paths) == 1:
+                    node = svc.get(args.paths[0])
+                    if node is None:
+                        print(f"not found: {args.paths[0]}", file=sys.stderr)
+                        return 1
+                    print(format_node(node))
+                    return 0
+                items = svc.get_many(args.paths)
+                print(format_nodes(items))
+                return 0 if any(n is not None for _p, n in items) else 1
 
             if args.command == "search":
                 mode: SearchMode = args.mode
-                hits = svc.search(args.query, scope=args.scope, mode=mode, k=args.k)
+                hits = svc.search_many(
+                    args.queries, scope=args.scope, mode=mode, k=args.k
+                )
                 print(format_search_hits(hits))
                 return 0
 
             if args.command == "rm":
-                removed = svc.rm(args.path)
-                print(f"removed: {args.path}" if removed else f"not found: {args.path}")
-                return 0 if removed else 1
+                removed = svc.rm(args.path, recursive=args.recursive)
+                if removed == 0:
+                    print(f"not found: {args.path}")
+                    return 1
+                print(f"removed: {args.path} ({removed})")
+                return 0
 
             if args.command == "status":
                 stats = svc.status()

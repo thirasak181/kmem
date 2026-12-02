@@ -143,3 +143,51 @@ def test_knowledge_service_blocks_secrets_in_tags_and_file_path(tmp_path: Path) 
         svc.put("user/bad-path", "file_ref", "path test", file_path=str(bad_file))
 
     store.close()
+
+
+def test_auto_embed_on_put_and_batch_get_search_many(tmp_path: Path) -> None:
+    from kmem.config import KmemConfig
+    from kmem.models import ModelSpec
+    from kmem.search import KnowledgeService
+    from kmem.storage import KnowledgeStore
+
+    cfg = KmemConfig(
+        db_path=tmp_path / "k.db",
+        vector_enabled=True,
+        active_model="fake-model",
+        models={"fake-model": ModelSpec(model_id="fake-model", dim=4)},
+    )
+    store = KnowledgeStore(cfg.db_path)
+    fake = _FakeEmbedder()
+    svc = KnowledgeService(store, cfg, embedder_factory=lambda _spec: fake)
+
+    # vector_enabled=True -> put() auto-embeds immediately
+    svc.put("finance/tax/2026", "inline", "Tax guide", content="SSF RMF")
+    svc.put("projects/kmem/db", "inline", "SQLite FTS5", content="Python local RAG")
+    assert fake.calls == 2
+    assert svc.status() == {"total": 2, "embedded": 2, "pending": 0, "stale": 0}
+
+    # Missing model weights on auto-embed should fall back gracefully to pending
+    broken_cfg = KmemConfig(
+        db_path=tmp_path / "k2.db",
+        vector_enabled=True,
+        active_model="missing-model",
+        models={"missing-model": ModelSpec(model_id="missing-model", model_dir=str(tmp_path / "nope"))},
+    )
+    store2 = KnowledgeStore(broken_cfg.db_path)
+    svc2 = KnowledgeService(store2, broken_cfg)
+    svc2.put("user/note", "inline", "Still saved", content="FTS5 works even without ONNX")
+    assert svc2.status() == {"total": 1, "embedded": 0, "pending": 1, "stale": 0}
+    store2.close()
+
+    # Batch get_many & multi-query search_many
+    many = svc.get_many(["finance/tax/2026", "projects/kmem/db", "user/missing"])
+    assert [p for p, _n in many] == ["finance/tax/2026", "projects/kmem/db", "user/missing"]
+    assert many[0][1] is not None and many[1][1] is not None and many[2][1] is None
+
+    hits = svc.search_many(["ภาษี", "Python"], k=5)
+    hit_paths = {h.path for h in hits}
+    assert {"finance/tax/2026", "projects/kmem/db"}.issubset(hit_paths)
+
+    assert svc.rm("projects/kmem", recursive=True) == 1
+    store.close()

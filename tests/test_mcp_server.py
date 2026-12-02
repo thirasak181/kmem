@@ -42,7 +42,7 @@ def test_mcp_tool_handlers_and_server_registration(
     assert err_secret.startswith("error:")
 
     ls_out = tool_ls("")
-    assert "user/" in ls_out
+    assert "user/prefs/editor" in ls_out
 
     get_out = tool_get("user/prefs/editor")
     assert "Neovim with LSP" in get_out
@@ -57,7 +57,7 @@ def test_mcp_tool_handlers_and_server_registration(
     assert "embeddinggemma-2-q4" in models_out
 
     rm_out = tool_rm("user/prefs/editor")
-    assert rm_out == "removed: user/prefs/editor"
+    assert rm_out == "removed: user/prefs/editor (1)"
     assert tool_rm("user/prefs/editor") == "not found: user/prefs/editor"
 
     server = create_mcp_server()
@@ -90,8 +90,8 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                 assert "user/" in init_res.instructions
 
                 tools_res = await session.list_tools()
-                tool_names = {t.name for t in tools_res.tools}
-                assert tool_names == {
+                tools_by_name = {t.name: t for t in tools_res.tools}
+                assert set(tools_by_name.keys()) == {
                     "kmem_ls",
                     "kmem_get",
                     "kmem_put",
@@ -102,36 +102,68 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                     "kmem_model_list",
                 }
 
+                # Verify parameter-level rules are embedded in JSON schema
+                put_props = tools_by_name["kmem_put"].inputSchema["properties"]
+                assert "projects/<name>/" in put_props["path"]["description"]
+                assert "<=120 chars" in put_props["summary"]["description"]
+                assert "NOT for saving" in (tools_by_name["kmem_embed"].description or "")
+
                 prompts_res = await session.list_prompts()
                 assert any(p.name == "kmem_guide" for p in prompts_res.prompts)
 
-                put_res = await session.call_tool(
+                await session.call_tool(
                     "kmem_put",
                     {
-                        "path": "finance/tax/2026",
-                        "summary": "Tax plan 2026",
+                        "path": "projects/demo/overview",
+                        "summary": "Demo project overview",
                         "kind": "inline",
-                        "content": "SSF and RMF limits",
-                        "tags": ["tax"],
+                        "content": "Canvas 2D browser game",
+                        "tags": ["game"],
                     },
                 )
-                assert "saved: finance/tax/2026" in put_res.content[0].text
+                await session.call_tool(
+                    "kmem_put",
+                    {
+                        "path": "projects/demo/status",
+                        "summary": "Demo current progress",
+                        "kind": "inline",
+                        "content": "Integer scaling fixed",
+                        "tags": ["scaling"],
+                    },
+                )
 
                 ls_res = await session.call_tool("kmem_ls", {"prefix": ""})
-                assert "finance/ (1)" in ls_res.content[0].text
+                assert "projects/demo/ (2)" in ls_res.content[0].text
 
+                # Multi-query search in 1 call
                 search_res = await session.call_tool(
-                    "kmem_search", {"query": "RMF", "scope": "finance", "mode": "fts"}
+                    "kmem_search",
+                    {
+                        "query": ["Canvas", "scaling"],
+                        "scope": "projects/demo",
+                        "mode": "fts",
+                    },
                 )
-                assert "finance/tax/2026" in search_res.content[0].text
+                search_text = search_res.content[0].text
+                assert "projects/demo/overview" in search_text
+                assert "projects/demo/status" in search_text
 
-                get_res = await session.call_tool("kmem_get", {"path": "finance/tax/2026"})
-                assert "SSF and RMF limits" in get_res.content[0].text
+                # Multi-path get in 1 call
+                get_res = await session.call_tool(
+                    "kmem_get",
+                    {"path": ["projects/demo/overview", "projects/demo/status"]},
+                )
+                get_text = get_res.content[0].text
+                assert "Canvas 2D browser game" in get_text
+                assert "Integer scaling fixed" in get_text
 
                 status_res = await session.call_tool("kmem_status", {})
-                assert "nodes: 1" in status_res.content[0].text
+                assert "nodes: 2" in status_res.content[0].text
 
-                rm_res = await session.call_tool("kmem_rm", {"path": "finance/tax/2026"})
-                assert "removed: finance/tax/2026" in rm_res.content[0].text
+                # Recursive delete subtree in 1 call
+                rm_res = await session.call_tool(
+                    "kmem_rm", {"path": "projects/demo", "recursive": True}
+                )
+                assert "removed: projects/demo (2)" in rm_res.content[0].text
 
     anyio.run(_run)

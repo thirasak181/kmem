@@ -3,6 +3,13 @@ from __future__ import annotations
 from kmem.models import KnowledgeNode, SearchHit
 
 
+def _truncate(text: str, max_len: int = 120) -> str:
+    collapsed = " ".join(str(text).split())
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 3].rstrip() + "..."
+
+
 def format_ls(items: list[dict[str, object]], prefix: str = "") -> str:
     if not items:
         return "(empty)" if not prefix else f"(empty under {prefix})"
@@ -10,7 +17,7 @@ def format_ls(items: list[dict[str, object]], prefix: str = "") -> str:
     for item in items:
         path = str(item["path"])
         count = int(item["count"])
-        summary = str(item.get("summary") or "")
+        summary = _truncate(str(item.get("summary") or ""), 120)
         is_leaf = bool(item.get("is_leaf"))
         if is_leaf and count == 1:
             lines.append(f"{path} | {item.get('kind', 'inline')} | {summary}")
@@ -37,13 +44,25 @@ def format_node(node: KnowledgeNode) -> str:
     return "\n".join(lines)
 
 
+def format_nodes(items: list[tuple[str, KnowledgeNode | None]]) -> str:
+    blocks: list[str] = []
+    for path, node in items:
+        if node is None:
+            blocks.append(f"not found: {path}")
+        else:
+            blocks.append(format_node(node))
+    return "\n===\n".join(blocks)
+
+
 def format_search_hits(hits: list[SearchHit]) -> str:
     if not hits:
         return "(no matches)"
     lines: list[str] = []
     for h in hits:
+        summary = _truncate(h.summary, 120)
+        snippet = _truncate(h.snippet, 120)
         lines.append(
-            f"{h.path} | [{h.source}:{h.score:.3f}] | {h.summary} | {h.snippet}"
+            f"{h.path} | [{h.source}:{h.score:.3f}] | {summary} | {snippet}"
         )
     return "\n".join(lines)
 
