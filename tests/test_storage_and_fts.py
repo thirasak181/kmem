@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import stat
+from pathlib import Path
+
+import pytest
+
+from kmem.security import ValidationError
+from kmem.storage import KnowledgeStore
+
+
+def test_store_crud_all_kinds_and_permissions(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "knowledge.db"
+    store = KnowledgeStore(db_path)
+
+    assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+
+    n1 = store.put(
+        path="user/prefs/style",
+        kind="inline",
+        summary="ชอบตอบสั้นๆ ภาษาไทย และแยกไฟล์ชัดเจน",
+        content="Prefer concise Thai answers and modular code.",
+        tags=["style", "thai"],
+    )
+    assert n1.path == "user/prefs/style"
+    assert len(n1.content_hash) == 64
+
+    n2 = store.put(
+        path="finance/tax/2026",
+        kind="file_ref",
+        summary="สเปรดชีตคำนวณภาษีปี 2026",
+        file_path="/home/if/docs/tax2026.csv",
+        tags=["tax"],
+    )
+    assert n2.file_path == "/home/if/docs/tax2026.csv"
+
+    n3 = store.put(
+        path="finance/receipts/dec",
+        kind="image_ref",
+        summary="ใบเสร็จค่าอุปกรณ์คอมพิวเตอร์",
+        file_path="/home/if/pics/receipt.png",
+    )
+    assert n3.kind == "image_ref"
+    assert n3.content is None
+
+    with pytest.raises(ValidationError):
+        store.put(
+            path="finance/receipts/bad",
+            kind="image_ref",
+            summary="bad",
+            content="must not allow inline content for image_ref",
+            file_path="/home/if/pics/bad.png",
+        )
+
+    fetched = store.get("user/prefs/style")
+    assert fetched is not None
+    assert fetched.summary == "ชอบตอบสั้นๆ ภาษาไทย และแยกไฟล์ชัดเจน"
+    assert fetched.tags == ["style", "thai"]
+
+    assert store.delete("finance/receipts/dec") is True
+    assert store.get("finance/receipts/dec") is None
+    assert store.delete("finance/receipts/dec") is False
+    store.close()
+
+
+def test_list_children_progressive_layers(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.put("user/prefs/style", "inline", "Coding style", content="Clean")
+    store.put("user/prefs/editor", "inline", "Editor prefs", content="Neovim")
+    store.put("finance/tax/2026", "inline", "Tax deductions", content="SSF RMF")
+    store.put("projects/kmem", "inline", "Local RAG project", content="SQLite + ONNX")
+
+    roots = {item["name"]: item for item in store.list_children("")}
+    assert set(roots.keys()) == {"user", "finance", "projects"}
+    assert roots["user"]["count"] == 2
+    assert roots["projects"]["count"] == 1
+
+    projects_lvl = {item["name"]: item for item in store.list_children("projects")}
+    assert projects_lvl["kmem"]["summary"] == "Local RAG project"
+
+    user_lvl = {item["name"]: item for item in store.list_children("user")}
+    assert set(user_lvl.keys()) == {"prefs"}
+    assert user_lvl["prefs"]["count"] == 2
+
+    prefs_lvl = {item["name"]: item for item in store.list_children("user/prefs")}
+    assert set(prefs_lvl.keys()) == {"style", "editor"}
+    assert prefs_lvl["style"]["path"] == "user/prefs/style"
+    store.close()
+
+
+def test_fts_search_thai_english_and_malformed_queries(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.put("finance/tax/2026", "inline", "ลดหย่อนภาษี 2026", content="SSF และ RMF สูงสุด")
+    store.put("projects/kmem/db", "inline", "SQLite FTS5 WAL", content="Supports C++ and Python")
+
+    hits_th = store.fts_search("ลดหย่อนภาษี")
+    assert len(hits_th) == 1
+    assert hits_th[0].path == "finance/tax/2026"
+    assert hits_th[0].source == "fts"
+
+    hits_scope = store.fts_search("SQLite", scope="finance")
+    assert hits_scope == []
+
+    # Must not raise OperationalError on malformed FTS5 syntax
+    hits_special = store.fts_search('C++ foo:bar "unclosed AND OR NEAR')
+    assert isinstance(hits_special, list)
+    store.close()
+
+
+def test_embedding_status_queue_pending_embedded_stale_and_model_switch(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    n = store.put("user/bio", "inline", "About me", content="Linux Mint developer")
+
+    stats = store.get_stats("embeddinggemma-2-q4")
+    assert stats == {"total": 1, "embedded": 0, "pending": 1, "stale": 0}
+
+    pending = store.get_pending_for_model("embeddinggemma-2-q4")
+    assert [p.path for p in pending] == ["user/bio"]
+
+    store.upsert_vector("user/bio", "embeddinggemma-2-q4", 4, n.content_hash, b"\x00" * 16)
+    assert store.get_stats("embeddinggemma-2-q4") == {"total": 1, "embedded": 1, "pending": 0, "stale": 0}
+    assert store.get_pending_for_model("embeddinggemma-2-q4") == []
+
+    # Edit content -> hash changes -> becomes stale for embeddinggemma-2-q4
+    store.put("user/bio", "inline", "About me", content="Linux Mint & Python developer")
+    assert store.get_stats("embeddinggemma-2-q4") == {"total": 1, "embedded": 0, "pending": 0, "stale": 1}
+    assert [p.path for p in store.get_pending_for_model("embeddinggemma-2-q4")] == ["user/bio"]
+
+    # New model -> pending for new model without touching old model's rows
+    assert store.get_stats("e5-small-onnx") == {"total": 1, "embedded": 0, "pending": 1, "stale": 0}
+    store.close()
