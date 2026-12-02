@@ -62,7 +62,7 @@ def test_mcp_tool_handlers_and_server_registration(
 
     server = create_mcp_server()
     assert server is not None
-    assert server.instructions and "kmem ls" in server.instructions
+    assert server.instructions and "kmem_ls" in server.instructions
 
 
 def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
@@ -86,7 +86,7 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
             async with ClientSession(read_stream, write_stream) as session:
                 init_res = await session.initialize()
                 assert init_res.instructions is not None
-                assert "kmem ls" in init_res.instructions
+                assert "kmem_ls" in init_res.instructions
                 assert "user/" in init_res.instructions
 
                 tools_res = await session.list_tools()

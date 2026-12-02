@@ -1,16 +1,18 @@
 # Local Knowledge Memory (`kmem`)
 
-You have access to a 100% local, hierarchical knowledge base via `kmem` (or `kmem_*` MCP tools).
+`kmem` is a 100% local, multi-layer General-Knowledge RAG (SQLite FTS5 + optional local ONNX vectors). It stores cross-session long-term memory as a virtual path tree (max depth 4, lowercase `a-z0-9_-`) with compact pipe-delimited output.
 
-## Retrieval Rules (Token-Efficient)
-1. **Never load everything.** Start with `kmem ls` (roots) or `kmem search "<query>"` scoped to a domain (`--scope user`, `--scope finance`, `--scope projects`).
-2. **Drill down only when needed:** `kmem ls <domain>` -> `kmem search` -> `kmem get <path>` for full content or `file_path`.
-3. **Read `user/` before guessing preferences:** Check `kmem ls user` or `kmem search "<topic>" --scope user` for user habits, rules, and coding style.
+Prefer MCP tools (`kmem_ls`, `kmem_search`, `kmem_get`, `kmem_put`, `kmem_rm`, `kmem_status`, `kmem_embed`, `kmem_model_list`) when available, or equivalent `kmem` CLI commands.
 
-## Storage Rules (General Knowledge)
-1. **Dynamic domains:** Use `user/...` for personal rules/preferences, `projects/<name>/...` for codebases, and create new roots (`finance/...`, `health/...`, `learning/...`) as topics arise. Max depth = 4, lowercase `a-z0-9_-`.
-2. **Choose the right storage kind:**
-   - Short notes/rules -> `--content "..."`
-   - Existing files/docs/PDFs -> `--file /abs/path` (do not duplicate large files)
-   - Images/screenshots -> `--image /abs/path --summary "caption"` (never inline binary)
-3. **Respect CPU-saving mode:** Do not run `kmem embed` automatically during normal chat unless the user asks to index vectors.
+## Retrieval (Progressive, Token-Efficient)
+1. Never load everything. Start with `kmem_ls("")` (roots) or scoped `kmem_search(query, scope=...)`.
+2. Drill down only as needed: `kmem_ls` -> `kmem_search` -> `kmem_get(path)` for full content or `file_path`.
+3. Check `user/` first when personal preferences, rules, or working style matter.
+
+## What to Store (Selective — Use Judgment)
+Because this is a RAG, store **only durable, high-value knowledge**—never raw chat logs, noisy debug output, or duplicate copies of large files. Decide yourself what is worth keeping, where it belongs, and update existing paths instead of creating duplicates:
+- `projects/<name>/...`: what the project is, key decisions/architecture, current progress/status, and non-obvious pitfalls.
+- `user/...`: user preferences, habits, rules, and dislikes.
+- Other domains (`finance/`, `learning/`, `health/`, etc.): create new root domains as durable topics arise.
+- Kinds: `inline` (`content`) for concise notes; `file_ref` (`file_path`) for existing local docs; `image_ref` (`file_path` + `summary`, no `content`) for images.
+- CPU-saving mode: never run `kmem_embed` automatically unless the user asks.
