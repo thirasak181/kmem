@@ -6,6 +6,7 @@ from typing import Literal
 NodeKind = Literal["inline", "file_ref", "image_ref"]
 EmbedStatus = Literal["pending", "embedded", "stale"]
 SearchMode = Literal["auto", "fts", "hybrid"]
+PoolingMode = Literal["mean", "cls", "last_token"]
 
 
 @dataclass(slots=True)
@@ -22,6 +23,7 @@ class ModelSpec:
     max_length: int = 512
     query_prefix: str = ""
     passage_prefix: str = ""
+    pooling: PoolingMode = "mean"
 
 
 @dataclass(slots=True)

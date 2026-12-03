@@ -133,9 +133,15 @@ class KnowledgeService:
         if target not in self._embedder_cache:
             if target not in self.config.models:
                 raise ValueError(f"Unknown model '{target}' in configuration.")
-            self._embedder_cache[target] = self._embedder_factory(
-                self.config.models[target]
-            )
+            spec = self.config.models[target]
+            if self._embedder_factory is create_embedder:
+                self._embedder_cache[target] = create_embedder(
+                    spec,
+                    onnx_providers=self.config.onnx_providers,
+                    onnx_threads=self.config.onnx_threads,
+                )
+            else:
+                self._embedder_cache[target] = self._embedder_factory(spec)
         return self._embedder_cache[target]
 
     def ls(self, prefix: str = "", depth: int = 1) -> list[dict[str, object]]:

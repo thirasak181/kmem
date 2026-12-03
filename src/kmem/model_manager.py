@@ -396,6 +396,8 @@ def pull_hf_onnx_model(
         )
     cfg_dest = model_dir / "config.json"
     has_cfg = dl(f"{base_url}/config.json", cfg_dest)
+    pool_dest = model_dir / "1_Pooling" / "config.json"
+    has_pool_cfg = dl(f"{base_url}/1_Pooling/config.json", pool_dest)
 
     dim = int(preset["dim"]) if preset else 768
     if not preset and has_cfg and cfg_dest.is_file():
@@ -403,6 +405,17 @@ def pull_hf_onnx_model(
             meta = json.loads(cfg_dest.read_text(encoding="utf-8"))
             if isinstance(meta.get("hidden_size"), int):
                 dim = int(meta["hidden_size"])
+        except (ValueError, OSError):
+            pass
+
+    pooling = "mean"
+    if has_pool_cfg and pool_dest.is_file():
+        try:
+            p_meta = json.loads(pool_dest.read_text(encoding="utf-8"))
+            if p_meta.get("pooling_mode_cls_token") and not p_meta.get("pooling_mode_mean_tokens"):
+                pooling = "cls"
+            elif p_meta.get("pooling_mode_lasttoken") and not p_meta.get("pooling_mode_mean_tokens"):
+                pooling = "last_token"
         except (ValueError, OSError):
             pass
 
@@ -417,8 +430,57 @@ def pull_hf_onnx_model(
         max_length=512,
         query_prefix=str(preset["query_prefix"]) if preset else "",
         passage_prefix=str(preset["passage_prefix"]) if preset else "",
+        pooling=pooling,  # type: ignore[arg-type]
     )
     cfg.models[target_name] = spec
     if activate:
         cfg.active_model = target_name
     return spec
+
+
+def test_model_spec(
+    spec: ModelSpec,
+    onnx_providers: str = "cpu",
+    onnx_threads: int = 0,
+    embedder_override: object | None = None,
+) -> dict[str, object]:
+    """Run a 1-shot Thai + English embedding sanity test on a configured ModelSpec."""
+    import math
+    import struct
+    import time
+
+    from kmem.embedder import create_embedder
+
+    embedder = embedder_override or create_embedder(
+        spec, onnx_providers=onnx_providers, onnx_threads=onnx_threads
+    )
+    t0 = time.perf_counter()
+    passages = embedder.embed_texts(  # type: ignore[attr-defined]
+        [
+            "คู่มือลดหย่อนภาษี SSF และ RMF ประจำปี",
+            "สูตรผัดกะเพราหมูสับไข่ดาวกรอบ",
+        ],
+        is_query=False,
+    )
+    query = embedder.embed_texts(["ลดหย่อนภาษี tax deduction"], is_query=True)[0]  # type: ignore[attr-defined]
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+
+    def _unpack(raw: bytes) -> list[float]:
+        cnt = len(raw) // 4
+        return list(struct.unpack(f"<{cnt}f", raw))
+
+    vq = _unpack(query)
+    v_rel = _unpack(passages[0])
+    v_unrel = _unpack(passages[1])
+    norm = math.sqrt(sum(x * x for x in vq))
+    sim_rel = sum(a * b for a, b in zip(vq, v_rel, strict=True))
+    sim_unrel = sum(a * b for a, b in zip(vq, v_unrel, strict=True))
+    return {
+        "model_id": spec.model_id,
+        "dim": len(vq),
+        "norm": round(norm, 4),
+        "latency_ms": round(dt_ms, 1),
+        "sim_related": round(sim_rel, 4),
+        "sim_unrelated": round(sim_unrel, 4),
+        "passed": sim_rel > sim_unrel and abs(norm - 1.0) < 0.05,
+    }

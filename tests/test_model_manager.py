@@ -286,3 +286,52 @@ def test_pull_hf_onnx_model_revision_and_sha256_verification(tmp_path: Path) -> 
             downloader=fake_downloader,
         )
 
+
+def test_pull_detects_pooling_config_and_model_test_spec(tmp_path: Path) -> None:
+    from kmem.model_manager import test_model_spec
+
+    cfg = KmemConfig(db_path=tmp_path / "k.db")
+
+    def fake_downloader_cls(url: str, dest: Path) -> bool:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if url.endswith("/tokenizer.json"):
+            dest.write_text("{}", encoding="utf-8")
+            return True
+        if url.endswith("/onnx/model.onnx"):
+            dest.write_bytes(b"onnx")
+            return True
+        if url.endswith("/1_Pooling/config.json"):
+            dest.write_text(
+                '{"pooling_mode_cls_token": true, "pooling_mode_mean_tokens": false}',
+                encoding="utf-8",
+            )
+            return True
+        return False
+
+    spec = pull_hf_onnx_model(
+        "BAAI/bge-small-en-v1.5",
+        cfg,
+        onnx_file="onnx/model.onnx",
+        models_dir=tmp_path / "models",
+        downloader=fake_downloader_cls,
+    )
+    assert spec.pooling == "cls"
+
+    class _MockEmbedder:
+        model_id = "mock"
+        dim = 2
+
+        def embed_texts(self, texts: list[str], is_query: bool = False) -> list[bytes]:
+            import struct
+
+            out: list[bytes] = []
+            for t in texts:
+                vec = [1.0, 0.0] if ("ภาษี" in t or "tax" in t.lower()) else [0.0, 1.0]
+                out.append(struct.pack("<2f", *vec))
+            return out
+
+    res = test_model_spec(spec, embedder_override=_MockEmbedder())
+    assert res["passed"] is True
+    assert float(res["sim_related"]) > float(res["sim_unrelated"])
+
+

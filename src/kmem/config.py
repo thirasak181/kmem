@@ -115,6 +115,9 @@ class KmemConfig:
     active_model: str = "embeddinggemma-2-q4"
     allow_secrets: bool = False
     min_vector_score: float = 0.25
+    onnx_providers: str = "cpu"
+    onnx_threads: int = 0
+    vector_backend: str = "auto"
     allowed_file_roots: list[Path] = field(default_factory=list)
     models: dict[str, ModelSpec] = field(default_factory=default_models)
 
@@ -172,6 +175,12 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
             cfg.allow_secrets = bool(core["allow_secrets"])
         if "min_vector_score" in core:
             cfg.min_vector_score = float(core["min_vector_score"])
+        if "onnx_providers" in core:
+            cfg.onnx_providers = str(core["onnx_providers"]).strip().lower()
+        if "onnx_threads" in core:
+            cfg.onnx_threads = int(core["onnx_threads"])
+        if "vector_backend" in core:
+            cfg.vector_backend = str(core["vector_backend"]).strip().lower()
         if "allowed_file_roots" in core:
             cfg.allowed_file_roots = [
                 Path(str(p)).expanduser() for p in core["allowed_file_roots"]
@@ -218,6 +227,7 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
                 max_length=int(m.get("max_length", 512)),
                 query_prefix=str(m.get("query_prefix", "")),
                 passage_prefix=str(m.get("passage_prefix", "")),
+                pooling=m.get("pooling", "mean"),
             )
 
     if env_db := os.environ.get("KMEM_DB_PATH"):
@@ -228,6 +238,12 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
         cfg.active_model = env_model.strip()
     if env_min_score := os.environ.get("KMEM_MIN_VECTOR_SCORE"):
         cfg.min_vector_score = float(env_min_score.strip())
+    if env_providers := os.environ.get("KMEM_ONNX_PROVIDERS"):
+        cfg.onnx_providers = env_providers.strip().lower()
+    if env_threads := os.environ.get("KMEM_ONNX_THREADS"):
+        cfg.onnx_threads = int(env_threads.strip())
+    if env_backend := os.environ.get("KMEM_VECTOR_BACKEND"):
+        cfg.vector_backend = env_backend.strip().lower()
 
     return cfg
 
@@ -250,6 +266,9 @@ def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
         f"active_model = {_toml_str(cfg.active_model)}",
         f"allow_secrets = {'true' if cfg.allow_secrets else 'false'}",
         f"min_vector_score = {cfg.min_vector_score}",
+        f"onnx_providers = {_toml_str(cfg.onnx_providers)}",
+        f"onnx_threads = {cfg.onnx_threads}",
+        f"vector_backend = {_toml_str(cfg.vector_backend)}",
     ]
     if cfg.allowed_file_roots:
         roots = ", ".join(_toml_str(str(r)) for r in cfg.allowed_file_roots)
@@ -268,6 +287,7 @@ def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
                 f"max_length = {spec.max_length}",
                 f"query_prefix = {_toml_str(spec.query_prefix)}",
                 f"passage_prefix = {_toml_str(spec.passage_prefix)}",
+                f"pooling = {_toml_str(spec.pooling)}",
             ]
         )
         if spec.external_data_file is not None:

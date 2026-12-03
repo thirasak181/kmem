@@ -27,6 +27,7 @@ from kmem.model_manager import (
     list_models_status,
     list_presets,
     pull_hf_onnx_model,
+    test_model_spec,
 )
 from kmem.models import NodeKind, SearchMode
 from kmem.search import KnowledgeService
@@ -128,12 +129,29 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cfg_get = cfg_sub.add_parser("get")
     p_cfg_get.add_argument(
         "key",
-        choices=["vector_enabled", "active_model", "max_depth", "min_vector_score", "db_path"],
+        choices=[
+            "vector_enabled",
+            "active_model",
+            "max_depth",
+            "min_vector_score",
+            "onnx_providers",
+            "onnx_threads",
+            "vector_backend",
+            "db_path",
+        ],
     )
     p_cfg_set = cfg_sub.add_parser("set")
     p_cfg_set.add_argument(
         "key",
-        choices=["vector_enabled", "active_model", "max_depth", "min_vector_score"],
+        choices=[
+            "vector_enabled",
+            "active_model",
+            "max_depth",
+            "min_vector_score",
+            "onnx_providers",
+            "onnx_threads",
+            "vector_backend",
+        ],
     )
     p_cfg_set.add_argument("value")
 
@@ -158,6 +176,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mpull.add_argument("--sha256", default=None, help="Optional expected SHA-256 hex digest of downloaded .onnx file")
     p_mpull.add_argument("--models-dir", default=None, help="Override base models directory")
     p_mpull.add_argument("--activate", action="store_true", help="Set as active_model after downloading")
+    p_mtest = model_sub.add_parser("test", help="Run a semantic sanity check on an installed model")
+    p_mtest.add_argument("model_id", nargs="?", default=None, help="Model ID to test (defaults to active_model)")
 
     p_doc = sub.add_parser("doctor", help="Verify environment, SQLite FTS5, ONNX runtime, and optional model inference")
     p_doc.add_argument("--check-model", action="store_true", help="Load active ONNX model and run 1 smoke inference")
@@ -270,6 +290,21 @@ def main(argv: list[str] | None = None) -> int:
                     f"pulled: {spec.model_id} | dim: {spec.dim}d | active: {cfg.active_model == spec.model_id} | dir: {spec.model_dir}"
                 )
                 return 0
+            if args.model_action == "test":
+                target_id = args.model_id or cfg.active_model
+                if target_id not in cfg.models:
+                    raise ValidationError(f"Unknown model: {target_id}")
+                res = test_model_spec(
+                    cfg.models[target_id],
+                    onnx_providers=cfg.onnx_providers,
+                    onnx_threads=cfg.onnx_threads,
+                )
+                state = "OK" if res["passed"] else "WARN"
+                print(
+                    f"model test [{state}]: {res['model_id']} | dim={res['dim']} | norm={res['norm']} "
+                    f"| related={res['sim_related']} > unrelated={res['sim_unrelated']} | latency={res['latency_ms']}ms"
+                )
+                return 0 if res["passed"] else 1
 
         if args.command == "config":
             if args.cfg_action == "get":
@@ -294,6 +329,21 @@ def main(argv: list[str] | None = None) -> int:
                 if not 0.0 <= score <= 1.0:
                     raise ValidationError("min_vector_score must be between 0.0 and 1.0")
                 cfg.min_vector_score = score
+            elif args.key == "onnx_providers":
+                prov = args.value.strip().lower()
+                if prov not in {"cpu", "auto", "cuda", "dml", "directml", "rocm", "coreml"}:
+                    raise ValidationError("onnx_providers must be one of cpu, auto, cuda, dml, rocm, coreml")
+                cfg.onnx_providers = prov
+            elif args.key == "onnx_threads":
+                threads = int(args.value)
+                if threads < 0 or threads > 256:
+                    raise ValidationError("onnx_threads must be between 0 and 256")
+                cfg.onnx_threads = threads
+            elif args.key == "vector_backend":
+                vb = args.value.strip().lower()
+                if vb not in {"auto", "numpy", "sqlite_vec"}:
+                    raise ValidationError("vector_backend must be auto, numpy, or sqlite_vec")
+                cfg.vector_backend = vb
             save_config(cfg, cfg_path)
             print(f"{args.key}={getattr(cfg, args.key)}")
             return 0

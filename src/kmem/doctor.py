@@ -116,7 +116,8 @@ def run_doctor(cfg: KmemConfig, check_model: bool = False) -> tuple[bool, str]:
     active = models.get(cfg.active_model)
     active_state = "installed" if (active and active["installed"]) else "missing"
     lines.append(
-        f"active_model: {cfg.active_model} ({active_state}) | vector_enabled: {cfg.vector_enabled} | min_vector_score: {cfg.min_vector_score}"
+        f"active_model: {cfg.active_model} ({active_state}) | vector_enabled: {cfg.vector_enabled} "
+        f"| min_vector_score: {cfg.min_vector_score} | providers: {cfg.onnx_providers} | threads: {cfg.onnx_threads} | vector_backend: {cfg.vector_backend}"
     )
     if active_state == "missing":
         installed_others = [mid for mid, m in models.items() if m["installed"]]
@@ -143,7 +144,11 @@ def run_doctor(cfg: KmemConfig, check_model: bool = False) -> tuple[bool, str]:
     if check_model:
         try:
             spec = cfg.models[cfg.active_model]
-            embedder = create_embedder(spec)
+            embedder = create_embedder(
+                spec,
+                onnx_providers=cfg.onnx_providers,
+                onnx_threads=cfg.onnx_threads,
+            )
             t0 = time.perf_counter()
             raw = embedder.embed_texts(["kmem doctor smoke test"], is_query=True)[0]
             dt_ms = (time.perf_counter() - t0) * 1000.0

@@ -1,9 +1,60 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Protocol
 
 from kmem.models import ModelSpec
+
+_LOG = logging.getLogger(__name__)
+
+_PROVIDER_PRIORITY: dict[str, tuple[str, ...]] = {
+    "auto": (
+        "CUDAExecutionProvider",
+        "ROCmExecutionProvider",
+        "DmlExecutionProvider",
+        "DirectMLExecutionProvider",
+        "CoreMLExecutionProvider",
+    ),
+    "cuda": ("CUDAExecutionProvider",),
+    "rocm": ("ROCmExecutionProvider",),
+    "dml": ("DmlExecutionProvider", "DirectMLExecutionProvider"),
+    "directml": ("DmlExecutionProvider", "DirectMLExecutionProvider"),
+    "coreml": ("CoreMLExecutionProvider",),
+}
+
+
+def select_ort_providers(requested: str, available: list[str]) -> list[str]:
+    """Select ordered ONNX Runtime ExecutionProviders with guaranteed CPU fallback."""
+    key = (requested or "cpu").strip().lower()
+    if key == "cpu":
+        return ["CPUExecutionProvider"]
+    candidates = _PROVIDER_PRIORITY.get(key, ())
+    selected = [p for p in candidates if p in available]
+    if "CPUExecutionProvider" not in selected:
+        selected.append("CPUExecutionProvider")
+    return selected
+
+
+def _pool_embeddings(hidden: Any, attention_mask: Any, pooling: str = "mean") -> Any:
+    import numpy as np
+
+    mode = (pooling or "mean").strip().lower()
+    if mode == "cls":
+        return np.asarray(hidden[:, 0], dtype=np.float32)
+    if mode == "last_token":
+        seq_len = attention_mask.shape[1]
+        left_padded = bool(np.all(attention_mask[:, -1] == 1)) if seq_len > 0 else False
+        if left_padded:
+            return np.asarray(hidden[:, -1], dtype=np.float32)
+        indices = np.maximum(attention_mask.sum(axis=1) - 1, 0)
+        batch_idx = np.arange(hidden.shape[0])
+        return np.asarray(hidden[batch_idx, indices], dtype=np.float32)
+
+    mask = attention_mask[..., None].astype(np.float32)
+    summed = (hidden * mask).sum(axis=1)
+    counts = np.maximum(mask.sum(axis=1), 1e-9)
+    return summed / counts
 
 
 class Embedder(Protocol):
@@ -19,10 +70,17 @@ class Embedder(Protocol):
 class OnnxLocalEmbedder:
     """Lazy-loaded local ONNX embedder supporting text-only and multimodal Gemma ONNX models."""
 
-    def __init__(self, spec: ModelSpec) -> None:
+    def __init__(
+        self,
+        spec: ModelSpec,
+        onnx_providers: str = "cpu",
+        onnx_threads: int = 0,
+    ) -> None:
         self.spec = spec
         self.model_id = spec.model_id
         self.dim = spec.dim
+        self.onnx_providers = onnx_providers
+        self.onnx_threads = onnx_threads
         self._session: Any = None
         self._tokenizer: Any = None
         self._np: Any = None
@@ -64,13 +122,41 @@ class OnnxLocalEmbedder:
         tokenizer.enable_truncation(max_length=self.spec.max_length)
         tokenizer.enable_padding(pad_id=pad_id, pad_token="<pad>")
 
+        if hasattr(ort, "set_default_logger_severity"):
+            try:
+                ort.set_default_logger_severity(3)
+            except Exception:
+                pass
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
-        session = ort.InferenceSession(
-            str(onnx_path),
-            sess_options=opts,
-            providers=["CPUExecutionProvider"],
+        if self.onnx_threads > 0:
+            opts.intra_op_num_threads = self.onnx_threads
+
+        available = (
+            list(ort.get_available_providers())
+            if hasattr(ort, "get_available_providers")
+            else ["CPUExecutionProvider"]
         )
+        selected_providers = select_ort_providers(self.onnx_providers, available)
+        try:
+            session = ort.InferenceSession(
+                str(onnx_path),
+                sess_options=opts,
+                providers=selected_providers,
+            )
+        except Exception as exc:
+            if selected_providers == ["CPUExecutionProvider"]:
+                raise
+            _LOG.warning(
+                "ONNX Runtime failed with providers %s (%s); falling back to CPUExecutionProvider.",
+                selected_providers,
+                exc,
+            )
+            session = ort.InferenceSession(
+                str(onnx_path),
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
 
         self._np = np
         self._tokenizer = tokenizer
@@ -110,18 +196,23 @@ class OnnxLocalEmbedder:
             vecs = np.asarray(out_map["sentence_embedding"], dtype=np.float32)
         else:
             hidden = np.asarray(outputs[0], dtype=np.float32)
-            mask = attention_mask[..., None].astype(np.float32)
-            summed = (hidden * mask).sum(axis=1)
-            counts = np.maximum(mask.sum(axis=1), 1e-9)
-            vecs = summed / counts
+            vecs = _pool_embeddings(hidden, attention_mask, self.spec.pooling)
 
         norms = np.linalg.norm(vecs, axis=-1, keepdims=True)
         vecs = vecs / np.maximum(norms, 1e-12)
         return [np.ascontiguousarray(row, dtype=np.float32).tobytes() for row in vecs]
 
 
-def create_embedder(spec: ModelSpec) -> Embedder:
+def create_embedder(
+    spec: ModelSpec,
+    onnx_providers: str = "cpu",
+    onnx_threads: int = 0,
+) -> Embedder:
     """Factory returning the configured Embedder implementation."""
     if spec.backend == "onnx_local":
-        return OnnxLocalEmbedder(spec)
+        return OnnxLocalEmbedder(
+            spec,
+            onnx_providers=onnx_providers,
+            onnx_threads=onnx_threads,
+        )
     raise ValueError(f"Unsupported embedder backend: {spec.backend}")

@@ -341,3 +341,36 @@ def test_long_note_chunking_and_vector_threshold(tmp_path: Path) -> None:
     assert all(h.path != "notes/taxonly" for h in hits_unrelated)
     store.close()
 
+
+def test_select_ort_providers_and_pooling_modes() -> None:
+    import numpy as np
+
+    from kmem.embedder import _pool_embeddings, select_ort_providers
+
+    # Requested cuda when only CPU is available -> graceful fallback to CPU
+    assert select_ort_providers("cuda", ["CPUExecutionProvider"]) == ["CPUExecutionProvider"]
+    # Auto picks best accelerator + CPU fallback
+    assert select_ort_providers("auto", ["CPUExecutionProvider", "CUDAExecutionProvider"]) == [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    assert select_ort_providers("auto", ["CoreMLExecutionProvider", "CPUExecutionProvider"]) == [
+        "CoreMLExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    assert select_ort_providers("cpu", ["CUDAExecutionProvider", "CPUExecutionProvider"]) == [
+        "CPUExecutionProvider"
+    ]
+
+    hidden = np.array(
+        [
+            [[1.0, 0.0], [3.0, 0.0], [99.0, 99.0]],
+        ],
+        dtype=np.float32,
+    )
+    mask = np.array([[1, 1, 0]], dtype=np.int64)
+    assert np.allclose(_pool_embeddings(hidden, mask, "mean"), [[2.0, 0.0]])
+    assert np.allclose(_pool_embeddings(hidden, mask, "cls"), [[1.0, 0.0]])
+    assert np.allclose(_pool_embeddings(hidden, mask, "last_token"), [[3.0, 0.0]])
+
+
