@@ -56,6 +56,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install all extras and build tools
         run: pip install -e ".[dev,vector,mcp]" build
       - name: Run test suite
@@ -64,6 +67,31 @@ jobs:
         run: |
           kmem doctor
           python -c "import onnxruntime as ort; p = ort.get_available_providers(); print(p); assert 'CPUExecutionProvider' in p"
+      - name: Smoke test MCP stdio via MCP Inspector CLI
+        shell: python
+        run: |
+          import json, os, shutil, subprocess, tempfile
+          npx_bin = shutil.which("npx")
+          kmem_mcp = shutil.which("kmem-mcp")
+          assert npx_bin and kmem_mcp, (npx_bin, kmem_mcp)
+          with tempfile.TemporaryDirectory() as tmp:
+              env = {
+                  **os.environ,
+                  "KMEM_CONFIG_PATH": os.path.join(tmp, "config.toml"),
+                  "KMEM_DB_PATH": os.path.join(tmp, "knowledge.db"),
+                  "KMEM_MODELS_DIR": os.path.join(tmp, "models"),
+              }
+              res = subprocess.run(
+                  [npx_bin, "-y", "@modelcontextprotocol/inspector", "--cli", kmem_mcp, "--method", "tools/list", "--format", "json"],
+                  env=env,
+                  check=True,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+              )
+              assert "kmem_doctor" in res.stdout, res.stdout
+              data = json.loads(res.stdout)
+              assert len(data["tools"]) == 10, len(data["tools"])
       - name: Run Windows verification script (UTF-8, doctor, MCP)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -26,7 +26,10 @@ It stores **general knowledge across any domain** (`user/`, `projects/`, `financ
 | **Windows Native Deps** | **Microsoft Visual C++ Redistributable (x64)**; add Python `Scripts\` to `PATH` | `[vector]` (`onnxruntime`) on Windows |
 | **SQLite** | Built-in Python `sqlite3` compiled with **FTS5** | Core (`ls`, `put`, `get`, `search --mode fts`) |
 | **Core Python Deps** | **None** (100% Python standard library) | Core CLI & FTS5 mode |
-| **`[vector]` Extra** | `onnxruntime >= 1.19`, `tokenizers >= 0.20`, `numpy >= 1.26` | Local ONNX embeddings & Hybrid RRF search |
+| **`[vector]` Extra** | `onnxruntime >= 1.19`, `tokenizers >= 0.20`, `numpy >= 1.26` *(mutually exclusive with `[vector-gpu]`/`[vector-dml]`/`[vector-rocm]`)* | Local CPU / macOS CoreML ONNX embeddings |
+| **`[vector-gpu]` / `[vector-dml]` / `[vector-rocm]`** | `onnxruntime-gpu` (NVIDIA CUDA 12), `onnxruntime-directml` (Windows DX12), `onnxruntime-rocm` (Linux AMD) — **install ONLY ONE ORT variant per venv** | Optional GPU acceleration (automatic CPU fallback) |
+| **`[vector-ann]` Extra** | `sqlite-vec >= 0.1.6` *(on macOS requires Homebrew Python with `enable_load_extension`)* | Single-file SQLite ANN vector index for `10k+` chunks |
+| **`openai_http` Backend** | Zero extra packages — connects to local `ollama` / `llama.cpp` `/v1/embeddings` | Fallback when ONNX wheels are unavailable (Alpine, Windows ARM64, 32-bit) |
 | **`[mcp]` Extra** | `mcp >= 1.2, < 2` | Optional `kmem-mcp` stdio MCP server |
 | **Container** | Debian `python:3.12-slim` (glibc) + `libgomp1` for `[vector]` *(Alpine musl is NOT supported for ONNX)* | Docker (`core` / `full`) |
 | **Local Model Weights** | ONNX embedding model + `tokenizer.json` and any required external weights file (e.g. `embeddinggemma-2-q4`, `embeddinggemma-300m-q4`, or `e5-small-onnx`) | `[vector]` mode only |
@@ -200,14 +203,21 @@ kmem get finance/tax/2026
 kmem status
 kmem embed --limit 25
 
-# 5. Switch embedding model or tune minimum vector similarity threshold (default 0.25)
+# 5. Switch embedding model, tune providers/threads, or sanity-test a model
 kmem config set active_model embeddinggemma-300m-q4
 kmem config set min_vector_score 0.25
-kmem status
+kmem config set onnx_providers auto   # cpu | auto | cuda | dml | rocm | coreml
+kmem config set onnx_threads 4
+kmem model test embeddinggemma-300m-q4
 
-# 6. Export and import portable JSONL backups across OS/containers
-kmem export backup.jsonl
-kmem import backup.jsonl
+# 6. Register a local HTTP embedder (Ollama / llama.cpp) as zero-dep ONNX fallback
+kmem model add-http ollama-nomic --api-base http://127.0.0.1:11434/v1 --dim 768 --remote-model nomic-embed-text --activate
+
+# 7. Export and import portable backups (including vectors and bundled files)
+kmem export backup.jsonl --include-vectors
+kmem import backup.jsonl --on-conflict newer
+kmem export portable.tar.gz --bundle-files --include-vectors
+kmem import portable.tar.gz --files-dir ~/.local/share/kmem/imported_files
 ```
 
 ---
@@ -247,17 +257,22 @@ kmem export-prompt --target generic
 ```
 
 ### Option 2: Optional MCP Server (`kmem-mcp`)
-Add to any MCP-compatible client configuration (`mcp_config.json`, `claude_desktop_config.json`, etc.):
+GUI desktop clients (Claude Desktop, Cursor, Antigravity) often do not inherit your shell `PATH`. Generate an absolute-path MCP config automatically:
+```bash
+kmem mcp-config --client claude --mode binary   # or --mode uvx | --mode docker
+```
+Example output for `mcp_config.json` / `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
     "kmem": {
-      "command": "kmem-mcp",
+      "command": "/ABSOLUTE/PATH/TO/kmem-mcp",
       "args": []
     }
   }
 }
 ```
+* **CLI vs MCP Boundary:** MCP exposes only the **10 core runtime/diagnostic tools** to keep agent context lean and prevent untrusted prompt-injection access to bulk exports, model downloads, or config edits. Admin operations (`kmem export`/`import`, `kmem model pull/test/add-http/detect`, `kmem config set`, `kmem mcp-config`) stay strictly CLI-only.
 * **Automatic Manual (`instructions`):** `kmem-mcp` sends usage rules directly in the MCP `initialize` handshake (and exposes prompt `kmem_guide`) so connected agents know how to browse and store knowledge immediately.
 * **Exposed MCP Tools (10 tools):**
   * `kmem_ls(prefix="", depth=1)` — Browse one or more hierarchy layers (auto-collapses single-branch chains)
@@ -323,13 +338,16 @@ src/kmem/
 ├── model_manager.py   # Hugging Face ONNX model downloader & status checker
 ├── doctor.py          # Cross-platform environment & ONNX verifier (`kmem doctor`)
 ├── search.py          # Progressive retrieval, FTS5/Hybrid RRF, batch embedder
+├── vector_index.py    # Pluggable NumpyVectorIndex + optional sqlite-vec ANN backend
+├── mcp_config.py      # Absolute-path MCP client config generator (`kmem mcp-config`)
 ├── formatter.py       # Compact pipe-delimited output
 ├── cli.py             # Standalone CLI entrypoint (`kmem`)
 ├── mcp_server.py      # Optional stdio MCP wrapper (`kmem-mcp`)
-├── transfer.py        # Portable JSONL export & safe import
+├── transfer.py        # Portable JSONL / .tar.gz bundle export & conflict-aware import
 └── prompts/
     └── agent-instructions.md
 scripts/
+├── bench_vectors.py   # Vector scaling benchmark (NumPy vs sqlite-vec)
 └── verify_windows.ps1 # Windows verification script (UTF-8, doctor, MCP)
 Dockerfile             # Multi-stage non-root container (`core` and `full`)
 ```

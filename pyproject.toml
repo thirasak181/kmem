@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kmem"
-version = "0.1.0"
+version = "0.2.0"
 description = "100% local, token-efficient, multi-layer general-knowledge RAG with toggleable ONNX vectors and SQLite FTS5"
 readme = "README.md"
 license = { text = "MIT" }
@@ -12,10 +12,31 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+# NOTE: onnxruntime, onnxruntime-gpu, onnxruntime-directml, and onnxruntime-rocm
+# are mutually exclusive PyPI distributions sharing the onnxruntime/ namespace.
+# Install ONLY ONE vector runtime extra per virtual environment.
 vector = [
     "onnxruntime>=1.19",
     "tokenizers>=0.20",
     "numpy>=1.26",
+]
+vector-gpu = [
+    "onnxruntime-gpu>=1.19",
+    "tokenizers>=0.20",
+    "numpy>=1.26",
+]
+vector-dml = [
+    "onnxruntime-directml>=1.19; sys_platform == 'win32'",
+    "tokenizers>=0.20",
+    "numpy>=1.26",
+]
+vector-rocm = [
+    "onnxruntime-rocm>=1.19; sys_platform == 'linux'",
+    "tokenizers>=0.20",
+    "numpy>=1.26",
+]
+vector-ann = [
+    "sqlite-vec>=0.1.6",
 ]
 mcp = [
     "mcp>=1.2,<2",
