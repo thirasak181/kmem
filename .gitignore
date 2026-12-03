@@ -12,6 +12,7 @@ build/
 uv.lock
 AUDIT_REPORT.md
 docs/superpowers/
+docs/system-audit.md
 models/
 *.onnx
 *.onnx_data
