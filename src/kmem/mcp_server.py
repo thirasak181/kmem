@@ -30,7 +30,8 @@ _FALLBACK_INSTRUCTIONS = """100% local, hierarchical general-knowledge RAG (kmem
 - Put personal prefs/rules under user/...; work projects under projects/<name>/... (NOT under user/); other topics at root (finance/, learning/, health/). Max depth = 4, lowercase a-z0-9_-.
 - Keep summary <= 120 chars; put full details in content.
 - Use kind='inline' for short notes, kind='file_ref' for existing files, kind='image_ref' for image paths + summary.
-- When vector_enabled=true, kmem_put auto-embeds automatically; never call kmem_embed unless requested."""
+- When vector_enabled=true, kmem_put auto-embeds automatically; never call kmem_embed unless requested.
+- Admin operations (export/import, model pull/test/detect, config set, mcp-config) are CLI-only (`kmem ...`); advise the user rather than attempting via MCP."""
 
 
 def _load_mcp_instructions() -> str:

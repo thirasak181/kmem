@@ -231,6 +231,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Destination folder for extracted files when importing a .tar.gz bundle",
     )
 
+    p_mcp_cfg = sub.add_parser(
+        "mcp-config",
+        help="Print copy-paste JSON config with absolute paths for MCP clients",
+    )
+    p_mcp_cfg.add_argument(
+        "--client",
+        choices=["claude", "cursor", "antigravity", "generic"],
+        default="generic",
+    )
+    p_mcp_cfg.add_argument(
+        "--mode",
+        choices=["binary", "uvx", "docker"],
+        default="binary",
+    )
+    p_mcp_cfg.add_argument("--image", default="kmem:full", help="Docker image name for --mode docker")
+    p_mcp_cfg.add_argument("--volume", default="kmem-data", help="Docker named volume for --mode docker")
+
     return parser
 
 
@@ -281,6 +298,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"installed: {dest}")
             else:
                 print(text)
+            return 0
+
+        if args.command == "mcp-config":
+            from kmem.mcp_config import generate_mcp_config
+
+            print(
+                generate_mcp_config(
+                    client=args.client,
+                    mode=args.mode,
+                    image=args.image,
+                    volume=args.volume,
+                )
+            )
             return 0
 
         cfg = load_config(cfg_path)
