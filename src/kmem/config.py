@@ -228,6 +228,8 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
                 query_prefix=str(m.get("query_prefix", "")),
                 passage_prefix=str(m.get("passage_prefix", "")),
                 pooling=m.get("pooling", "mean"),
+                api_base=str(m.get("api_base", "")),
+                remote_model=str(m.get("remote_model", "")),
             )
 
     if env_db := os.environ.get("KMEM_DB_PATH"):
@@ -294,6 +296,10 @@ def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
             lines.append(
                 f"external_data_file = {_toml_str(spec.external_data_file)}"
             )
+        if spec.api_base:
+            lines.append(f"api_base = {_toml_str(spec.api_base)}")
+        if spec.remote_model:
+            lines.append(f"remote_model = {_toml_str(spec.remote_model)}")
 
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     ensure_secure_file(path)

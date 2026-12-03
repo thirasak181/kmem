@@ -14,7 +14,7 @@ class ModelSpec:
     """Configuration for a pluggable local embedding model."""
 
     model_id: str
-    backend: Literal["onnx_local"] = "onnx_local"
+    backend: Literal["onnx_local", "openai_http"] = "onnx_local"
     model_dir: str = ""
     onnx_file: str = "onnx/model_q4.onnx"
     external_data_file: str | None = None
@@ -24,6 +24,8 @@ class ModelSpec:
     query_prefix: str = ""
     passage_prefix: str = ""
     pooling: PoolingMode = "mean"
+    api_base: str = ""
+    remote_model: str = ""
 
 
 @dataclass(slots=True)

@@ -29,7 +29,7 @@ from kmem.model_manager import (
     pull_hf_onnx_model,
     test_model_spec,
 )
-from kmem.models import NodeKind, SearchMode
+from kmem.models import ModelSpec, NodeKind, SearchMode
 from kmem.search import KnowledgeService
 from kmem.security import SecurityError, ValidationError
 from kmem.storage import KnowledgeStore
@@ -178,6 +178,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mpull.add_argument("--activate", action="store_true", help="Set as active_model after downloading")
     p_mtest = model_sub.add_parser("test", help="Run a semantic sanity check on an installed model")
     p_mtest.add_argument("model_id", nargs="?", default=None, help="Model ID to test (defaults to active_model)")
+    p_mhttp = model_sub.add_parser(
+        "add-http",
+        help="Register a local OpenAI-compatible HTTP embedder (Ollama / llama.cpp)",
+    )
+    p_mhttp.add_argument("name", help="Local model_id name in config")
+    p_mhttp.add_argument("--api-base", required=True, help="Local OpenAI base URL (e.g. http://127.0.0.1:11434/v1)")
+    p_mhttp.add_argument("--dim", type=int, required=True, help="Embedding vector dimension")
+    p_mhttp.add_argument("--remote-model", default="", help="Model name passed in HTTP payload")
+    p_mhttp.add_argument("--query-prefix", default="", help="Optional prefix for query inputs")
+    p_mhttp.add_argument("--passage-prefix", default="", help="Optional prefix for passage inputs")
+    p_mhttp.add_argument("--activate", action="store_true", help="Set as active_model")
 
     p_doc = sub.add_parser("doctor", help="Verify environment, SQLite FTS5, ONNX runtime, and optional model inference")
     p_doc.add_argument("--check-model", action="store_true", help="Load active ONNX model and run 1 smoke inference")
@@ -305,6 +316,30 @@ def main(argv: list[str] | None = None) -> int:
                     f"| related={res['sim_related']} > unrelated={res['sim_unrelated']} | latency={res['latency_ms']}ms"
                 )
                 return 0 if res["passed"] else 1
+            if args.model_action == "add-http":
+                from kmem.embedder import _validate_local_api_base
+                from kmem.model_manager import _validate_model_id
+
+                mid = _validate_model_id(args.name)
+                clean_url = _validate_local_api_base(args.api_base)
+                if args.dim <= 0:
+                    raise ValidationError("--dim must be > 0.")
+                cfg.models[mid] = ModelSpec(
+                    model_id=mid,
+                    backend="openai_http",
+                    api_base=clean_url,
+                    remote_model=args.remote_model.strip(),
+                    dim=args.dim,
+                    query_prefix=args.query_prefix,
+                    passage_prefix=args.passage_prefix,
+                )
+                if args.activate:
+                    cfg.active_model = mid
+                save_config(cfg, cfg_path)
+                print(
+                    f"registered http model: {mid} | dim: {args.dim}d | active: {cfg.active_model == mid} | url: {clean_url}"
+                )
+                return 0
 
         if args.command == "config":
             if args.cfg_action == "get":

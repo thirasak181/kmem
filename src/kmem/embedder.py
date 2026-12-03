@@ -203,6 +203,83 @@ class OnnxLocalEmbedder:
         return [np.ascontiguousarray(row, dtype=np.float32).tobytes() for row in vecs]
 
 
+def _validate_local_api_base(api_base: str) -> str:
+    import os
+    import urllib.parse
+
+    from kmem.security import ValidationError
+
+    clean = api_base.strip().rstrip("/")
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValidationError(f"Invalid api_base URL: '{api_base}'.")
+    host = (parsed.hostname or "").lower()
+    allow_remote = os.environ.get("KMEM_ALLOW_REMOTE_EMBEDDER", "").strip() in {"1", "true", "yes"}
+    if not allow_remote and host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValidationError(
+            f"api_base must target localhost/127.0.0.1 for local privacy (got '{host}'). "
+            "Set KMEM_ALLOW_REMOTE_EMBEDDER=1 only if you explicitly want a remote endpoint."
+        )
+    return clean
+
+
+class HttpOpenAIEmbedder:
+    """Zero-dependency local OpenAI-compatible HTTP embedder (Ollama / llama.cpp / LM Studio)."""
+
+    def __init__(self, spec: ModelSpec) -> None:
+        self.spec = spec
+        self.model_id = spec.model_id
+        self.dim = spec.dim
+
+    def embed_texts(self, texts: list[str], is_query: bool = False) -> list[bytes]:
+        if not texts:
+            return []
+
+        import json
+        import math
+        import struct
+        import urllib.error
+        import urllib.request
+
+        base = _validate_local_api_base(self.spec.api_base)
+        prefix = self.spec.query_prefix if is_query else self.spec.passage_prefix
+        prepared = [f"{prefix}{t}" if prefix else t for t in texts]
+        payload = json.dumps(
+            {
+                "model": self.spec.remote_model or self.spec.model_id,
+                "input": prepared,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base}/embeddings",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"Local HTTP embedder failed at {base}/embeddings: {exc.reason}"
+            ) from exc
+
+        items = sorted(data.get("data", []), key=lambda item: int(item.get("index", 0)))
+        if len(items) != len(texts):
+            raise RuntimeError(
+                f"HTTP embedder returned {len(items)} vectors for {len(texts)} inputs."
+            )
+
+        out: list[bytes] = []
+        for item in items:
+            raw_vec = [float(x) for x in item["embedding"]]
+            norm = math.sqrt(sum(x * x for x in raw_vec)) or 1.0
+            unit = [x / norm for x in raw_vec]
+            out.append(struct.pack(f"<{len(unit)}f", *unit))
+        return out
+
+
 def create_embedder(
     spec: ModelSpec,
     onnx_providers: str = "cpu",
@@ -215,4 +292,6 @@ def create_embedder(
             onnx_providers=onnx_providers,
             onnx_threads=onnx_threads,
         )
+    if spec.backend == "openai_http":
+        return HttpOpenAIEmbedder(spec)
     raise ValueError(f"Unsupported embedder backend: {spec.backend}")

@@ -250,9 +250,22 @@ def _validate_rel_file(rel: str) -> str:
 
 
 def list_models_status(cfg: KmemConfig) -> list[dict[str, object]]:
-    """Return installation status for all configured local ONNX models."""
+    """Return installation status for all configured local embedding models."""
     items: list[dict[str, object]] = []
     for model_id, spec in cfg.models.items():
+        if spec.backend == "openai_http":
+            items.append(
+                {
+                    "model_id": model_id,
+                    "active": model_id == cfg.active_model,
+                    "installed": bool(spec.api_base.strip()),
+                    "dim": spec.dim,
+                    "model_dir": spec.api_base or "(http)",
+                    "onnx_file": "(openai_http)",
+                    "external_data_file": None,
+                }
+            )
+            continue
         base = Path(spec.model_dir).expanduser()
         onnx_ok = (base / spec.onnx_file).is_file()
         data_ok = (
