@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +11,8 @@ from pathlib import Path
 from kmem.config import ensure_secure_dir, ensure_secure_file
 from kmem.models import KnowledgeNode, NodeKind, SearchHit
 from kmem.security import ValidationError, sanitize_fts_query, validate_virtual_path
+
+_log = logging.getLogger(__name__)
 
 
 def _utc_now() -> str:
@@ -54,11 +58,30 @@ class KnowledgeStore:
         self._init_schema()
         ensure_secure_file(db_path)
 
+    def _configure_journal_mode(self) -> str:
+        requested = os.environ.get("KMEM_SQLITE_JOURNAL_MODE", "WAL").strip().upper()
+        if requested not in {"WAL", "DELETE"}:
+            requested = "WAL"
+        if requested == "WAL":
+            try:
+                row = self._conn.execute("PRAGMA journal_mode=WAL;").fetchone()
+                mode = str(row[0]).upper() if row else "WAL"
+                if mode == "WAL":
+                    return mode
+                _log.warning("SQLite returned journal_mode=%s instead of WAL.", mode)
+                return mode
+            except sqlite3.OperationalError as exc:
+                _log.warning(
+                    "SQLite WAL mode failed (%s); falling back to DELETE mode.", exc
+                )
+        row = self._conn.execute("PRAGMA journal_mode=DELETE;").fetchone()
+        return str(row[0]).upper() if row else "DELETE"
+
     def _init_schema(self) -> None:
+        self.journal_mode = self._configure_journal_mode()
         try:
             self._conn.executescript(
                 """
-                PRAGMA journal_mode=WAL;
                 PRAGMA synchronous=NORMAL;
                 PRAGMA foreign_keys=ON;
                 PRAGMA busy_timeout=5000;

@@ -21,13 +21,17 @@ It stores **general knowledge across any domain** (`user/`, `projects/`, `financ
 
 | Component | Requirement | Needed For |
 | :--- | :--- | :--- |
-| **OS** | Linux / macOS / Windows / WSL2 (owner-only `chmod` on POSIX) | Core |
-| **Python** | `>= 3.11` (tested on Python 3.12) | Core |
-| **SQLite** | Built-in Python `sqlite3` compiled with **FTS5** (standard on modern Linux/macOS) | Core (`ls`, `put`, `get`, `search --mode fts`) |
+| **OS** | Linux (`glibc >= 2.28`), macOS, Windows x64 (`python.org` 64-bit), WSL2 | Core |
+| **Python** | `3.11` – `3.13` (64-bit; tested on Python 3.12) | Core & `[vector]` |
+| **Windows Native Deps** | **Microsoft Visual C++ Redistributable (x64)**; add Python `Scripts\` to `PATH` | `[vector]` (`onnxruntime`) on Windows |
+| **SQLite** | Built-in Python `sqlite3` compiled with **FTS5** | Core (`ls`, `put`, `get`, `search --mode fts`) |
 | **Core Python Deps** | **None** (100% Python standard library) | Core CLI & FTS5 mode |
-| **`[vector]` Extra** | `onnxruntime >= 1.19`, `tokenizers >= 0.20`, `numpy >= 1.26` | Local ONNX embeddings & Hybrid RRF search (`kmem embed`) |
-| **`[mcp]` Extra** | `mcp >= 1.2` | Optional `kmem-mcp` stdio MCP server |
+| **`[vector]` Extra** | `onnxruntime >= 1.19`, `tokenizers >= 0.20`, `numpy >= 1.26` | Local ONNX embeddings & Hybrid RRF search |
+| **`[mcp]` Extra** | `mcp >= 1.2, < 2` | Optional `kmem-mcp` stdio MCP server |
+| **Container** | Debian `python:3.12-slim` (glibc) + `libgomp1` for `[vector]` *(Alpine musl is NOT supported for ONNX)* | Docker (`core` / `full`) |
 | **Local Model Weights** | ONNX embedding model + `tokenizer.json` and any required external weights file (e.g. `embeddinggemma-2-q4`, `embeddinggemma-300m-q4`, or `e5-small-onnx`) | `[vector]` mode only |
+
+> **Platform Non-Guarantees:** Core FTS5 mode runs anywhere Python 3.11+ has SQLite FTS5. However, `[vector]` (`onnxruntime`) is **not supported** on 32-bit Python, Alpine Linux (`musl`), Linux older than `manylinux_2_28` (`glibc < 2.28`), or Windows ARM64. On Windows, **Microsoft Store Python** is discouraged because AppData virtualization can isolate DB paths across tools—use the official 64-bit `python.org` installer instead.
 
 ---
 
@@ -55,6 +59,16 @@ On Windows PowerShell, use:
 ```powershell
 uv venv --python 3.12 --seed
 .venv\Scripts\python -m pip install -e ".[vector,mcp,dev]"
+
+# Verify environment, UTF-8 console, ONNX runtime, and MCP on Windows:
+powershell -ExecutionPolicy Bypass -File scripts\verify_windows.ps1
+```
+
+### Verify Your Environment (`kmem doctor`)
+Run `kmem doctor` on any machine (Linux, macOS, Windows, or container) to check Python architecture, SQLite FTS5, directory writability, `onnxruntime` providers, and `[mcp]`:
+```bash
+kmem doctor
+kmem doctor --check-model   # Also loads active ONNX model and runs 1 smoke inference
 ```
 
 ### 2. Install Local ONNX Embedding Models (Optional — only for Vector Search)
@@ -240,22 +254,64 @@ Add to any MCP-compatible client configuration (`mcp_config.json`, `claude_deskt
 
 ---
 
+## Docker & Container Usage (CLI + MCP)
+
+`kmem` provides a multi-stage `Dockerfile` (Debian `python:3.12-slim`, non-root UID `10001`, `/data` volume, arbitrary `--user` UID safe without `HOME`):
+* **`core` target:** CLI + MCP + SQLite FTS5 (no ONNX runtime bloat)
+* **`full` target:** CLI + MCP + ONNX Runtime (`[vector]`)
+
+Model weights are **not** baked into the image—store them in a persistent named volume:
+```bash
+# Build locally (or pull from ghcr.io/<owner>/kmem:full)
+docker build --target full -t kmem:full .
+
+docker volume create kmem-data
+docker run --rm -v kmem-data:/data kmem:full kmem init
+docker run --rm -v kmem-data:/data kmem:full kmem model pull embeddinggemma-300m-q4 --activate
+docker run --rm -v kmem-data:/data kmem:full kmem doctor --check-model
+```
+
+### Connecting MCP to the Container (`stdio`)
+Use `docker run -i --rm` (**must pass `-i`, never pass `-t`**, because TTY corrupts JSON-RPC):
+```json
+{
+  "mcpServers": {
+    "kmem": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-v", "kmem-data:/data", "kmem:full", "kmem-mcp"]
+    }
+  }
+}
+```
+
+> **Container Database Rules:**
+> 1. **Never share a SQLite DB concurrently between host and container** via a bind mount on Docker Desktop (macOS/Windows)—WAL shared memory cannot cross VM boundaries safely. Keep the DB strictly in a named volume (`kmem-data:/data`) or on one side only.
+> 2. If you must use a host bind mount or NFS volume, set `-e KMEM_SQLITE_JOURNAL_MODE=DELETE`.
+> 3. **Consistent UID:** Because `config.toml` and `knowledge.db` are created with owner-only `0600` permissions, if you pass `--user UID:GID`, use the same `--user` across both CLI and `kmem-mcp` containers.
+> 4. `file_ref` / `image_ref` paths stored inside the container refer to container paths (e.g. `/data/...`).
+
+---
+
 ## Project Layout
 
 ```text
 src/kmem/
 ├── models.py          # Data structures (KnowledgeNode, SearchHit, ModelSpec)
-├── config.py          # OS-standard paths, TOML loader/writer, 0700/0600 permissions
+├── config.py          # OS-standard paths, TOML loader/writer, safe permissions
 ├── security.py        # Virtual path validator, file & secret guards, FTS sanitizer
-├── storage.py         # SQLite WAL, FTS5 index, per-model vector queue
+├── storage.py         # SQLite WAL/DELETE, FTS5 index, per-model vector queue
 ├── embedder.py        # Pluggable Embedder protocol + lazy ONNX runtime adapter
 ├── model_manager.py   # Hugging Face ONNX model downloader & status checker
+├── doctor.py          # Cross-platform environment & ONNX verifier (`kmem doctor`)
 ├── search.py          # Progressive retrieval, FTS5/Hybrid RRF, batch embedder
 ├── formatter.py       # Compact pipe-delimited output
 ├── cli.py             # Standalone CLI entrypoint (`kmem`)
 ├── mcp_server.py      # Optional stdio MCP wrapper (`kmem-mcp`)
 └── prompts/
     └── agent-instructions.md
+scripts/
+└── verify_windows.ps1 # Windows verification script (UTF-8, doctor, MCP)
+Dockerfile             # Multi-stage non-root container (`core` and `full`)
 ```
 
 ## License

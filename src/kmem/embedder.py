@@ -30,6 +30,8 @@ class OnnxLocalEmbedder:
     def _load(self) -> None:
         if self._session is not None:
             return
+        import sys
+
         try:
             import numpy as np
             import onnxruntime as ort
@@ -38,6 +40,13 @@ class OnnxLocalEmbedder:
             raise RuntimeError(
                 'Vector dependencies missing. Install with: pip install "kmem[vector]"'
             ) from exc
+        except (ImportError, OSError) as exc:
+            if sys.platform == "win32" and ("dll" in str(exc).lower() or isinstance(exc, OSError)):
+                raise RuntimeError(
+                    "Failed to load onnxruntime DLL on Windows. "
+                    "Install Microsoft Visual C++ Redistributable (x64) and use 64-bit Python 3.11-3.13."
+                ) from exc
+            raise RuntimeError(f"Failed to load vector runtime: {exc}") from exc
 
         model_dir = Path(self.spec.model_dir).expanduser()
         onnx_path = model_dir / self.spec.onnx_file

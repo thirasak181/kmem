@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,24 +21,36 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Run core-only tests (no vector/mcp extras)
         run: pytest -v --ignore=tests/test_mcp_server.py -m "not local_model"
-      - name: Verify friendly error when vector extra is missing
-        if: runner.os != 'Windows'
+      - name: Cross-platform core CLI smoke test and missing-extra check
+        shell: python
         run: |
-          TMP=$(mktemp -d)
-          export KMEM_CONFIG_PATH="$TMP/config.toml"
-          export KMEM_DB_PATH="$TMP/knowledge.db"
-          kmem init
-          kmem put user/test --summary "hello" --content "world"
-          kmem search "hello" --mode fts
-          if kmem embed 2>"$TMP/err.txt"; then exit 1; fi
-          grep -q 'kmem\[vector\]' "$TMP/err.txt"
+          import os, subprocess, sys, tempfile
+          with tempfile.TemporaryDirectory() as tmp:
+              env = {
+                  **os.environ,
+                  "KMEM_CONFIG_PATH": os.path.join(tmp, "config.toml"),
+                  "KMEM_DB_PATH": os.path.join(tmp, "knowledge.db"),
+                  "KMEM_MODELS_DIR": os.path.join(tmp, "models"),
+              }
+              subprocess.run(["kmem", "init"], env=env, check=True)
+              subprocess.run(
+                  ["kmem", "put", "user/ci", "--summary", "ทดสอบ UTF-8", "--content", "hello world"],
+                  env=env,
+                  check=True,
+              )
+              out = subprocess.run(["kmem", "search", "hello", "--mode", "fts"], env=env, check=True, capture_output=True, text=True)
+              assert "user/ci" in out.stdout, out.stdout
+              subprocess.run(["kmem", "doctor"], env=env, check=True)
+              res = subprocess.run(["kmem", "embed"], env=env, capture_output=True, text=True)
+              assert res.returncode != 0
+              assert "kmem[vector]" in res.stderr, res.stderr
 
   full-and-build:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,5 +60,54 @@ jobs:
         run: pip install -e ".[dev,vector,mcp]" build
       - name: Run test suite
         run: pytest -v -m "not local_model"
+      - name: Verify kmem doctor and onnxruntime providers
+        run: |
+          kmem doctor
+          python -c "import onnxruntime as ort; p = ort.get_available_providers(); print(p); assert 'CPUExecutionProvider' in p"
       - name: Build sdist and wheel
         run: python -m build --no-isolation
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build core and full Docker targets
+        run: |
+          docker build --target core -t kmem:core .
+          docker build --target full -t kmem:full .
+      - name: Test arbitrary non-root UID without HOME in core image
+        run: |
+          TMP=$(mktemp -d)
+          chmod 0777 "$TMP"
+          docker run --rm --user 12345:12345 -e HOME= -v "$TMP:/data" kmem:core kmem doctor
+          docker run --rm --user 12345:12345 -e HOME= -v "$TMP:/data" kmem:core kmem init
+          docker run --rm --user 12345:12345 -e HOME= -v "$TMP:/data" kmem:core kmem put user/docker --summary "container note" --content "works without HOME"
+          docker run --rm --user 12345:12345 -e HOME= -v "$TMP:/data" kmem:core kmem search "container" --mode fts
+          rm -rf "$TMP"
+      - name: Test real MCP stdio handshake inside full container
+        run: |
+          TMP=$(mktemp -d)
+          chmod 0777 "$TMP"
+          python3 -c "
+          import anyio, os
+          from mcp import ClientSession
+          from mcp.client.stdio import StdioServerParameters, stdio_client
+          async def run():
+              params = StdioServerParameters(
+                  command='docker',
+                  args=['run', '-i', '--rm', '--user', '12345:12345', '-e', 'HOME=', '-v', '$TMP:/data', 'kmem:full', 'kmem-mcp'],
+              )
+              with open(os.devnull, 'w', encoding='utf-8') as devnull:
+                  async with stdio_client(params, errlog=devnull) as (r, w):
+                      async with ClientSession(r, w) as s:
+                          await s.initialize()
+                          tools = await s.list_tools()
+                          assert len(tools.tools) == 9
+                          put_res = await s.call_tool('kmem_put', {'path': 'user/container', 'summary': 'container mcp', 'content': 'ok'})
+                          assert 'saved: user/container' in put_res.content[0].text
+                          res = await s.call_tool('kmem_status', {})
+                          assert 'nodes: 1' in res.content[0].text
+                          print('CONTAINER_MCP_OK:', res.content[0].text)
+          anyio.run(run)
+          "
+          rm -rf "$TMP"

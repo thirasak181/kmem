@@ -82,101 +82,102 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
             args=["-m", "kmem.mcp_server"],
             env=env,
         )
-        async with stdio_client(params) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                init_res = await session.initialize()
-                assert init_res.instructions is not None
-                assert "kmem_ls" in init_res.instructions
-                assert "user/" in init_res.instructions
+        with open(os.devnull, "w", encoding="utf-8") as devnull:
+            async with stdio_client(params, errlog=devnull) as (read_stream, write_stream):
+                async with ClientSession(read_stream, write_stream) as session:
+                    init_res = await session.initialize()
+                    assert init_res.instructions is not None
+                    assert "kmem_ls" in init_res.instructions
+                    assert "user/" in init_res.instructions
 
-                tools_res = await session.list_tools()
-                tools_by_name = {t.name: t for t in tools_res.tools}
-                assert set(tools_by_name.keys()) == {
-                    "kmem_ls",
-                    "kmem_get",
-                    "kmem_put",
-                    "kmem_edit",
-                    "kmem_search",
-                    "kmem_rm",
-                    "kmem_status",
-                    "kmem_embed",
-                    "kmem_model_list",
-                }
+                    tools_res = await session.list_tools()
+                    tools_by_name = {t.name: t for t in tools_res.tools}
+                    assert set(tools_by_name.keys()) == {
+                        "kmem_ls",
+                        "kmem_get",
+                        "kmem_put",
+                        "kmem_edit",
+                        "kmem_search",
+                        "kmem_rm",
+                        "kmem_status",
+                        "kmem_embed",
+                        "kmem_model_list",
+                    }
 
-                # Verify parameter-level rules are embedded in JSON schema
-                put_props = tools_by_name["kmem_put"].inputSchema["properties"]
-                assert "projects/<name>/" in put_props["path"]["description"]
-                assert "<=120 chars" in put_props["summary"]["description"]
-                assert "NOT for saving" in (tools_by_name["kmem_embed"].description or "")
+                    # Verify parameter-level rules are embedded in JSON schema
+                    put_props = tools_by_name["kmem_put"].inputSchema["properties"]
+                    assert "projects/<name>/" in put_props["path"]["description"]
+                    assert "<=120 chars" in put_props["summary"]["description"]
+                    assert "NOT for saving" in (tools_by_name["kmem_embed"].description or "")
 
-                prompts_res = await session.list_prompts()
-                assert any(p.name == "kmem_guide" for p in prompts_res.prompts)
+                    prompts_res = await session.list_prompts()
+                    assert any(p.name == "kmem_guide" for p in prompts_res.prompts)
 
-                await session.call_tool(
-                    "kmem_put",
-                    {
-                        "path": "projects/demo/overview",
-                        "summary": "Demo project overview",
-                        "kind": "inline",
-                        "content": "Canvas 2D browser game",
-                        "tags": ["game"],
-                    },
-                )
-                await session.call_tool(
-                    "kmem_put",
-                    {
-                        "path": "projects/demo/status",
-                        "summary": "Demo current progress",
-                        "kind": "inline",
-                        "content": "Integer scaling fixed",
-                        "tags": ["scaling"],
-                    },
-                )
+                    await session.call_tool(
+                        "kmem_put",
+                        {
+                            "path": "projects/demo/overview",
+                            "summary": "Demo project overview",
+                            "kind": "inline",
+                            "content": "Canvas 2D browser game",
+                            "tags": ["game"],
+                        },
+                    )
+                    await session.call_tool(
+                        "kmem_put",
+                        {
+                            "path": "projects/demo/status",
+                            "summary": "Demo current progress",
+                            "kind": "inline",
+                            "content": "Integer scaling fixed",
+                            "tags": ["scaling"],
+                        },
+                    )
 
-                ls_res = await session.call_tool("kmem_ls", {"prefix": ""})
-                assert "projects/demo/ (2)" in ls_res.content[0].text
+                    ls_res = await session.call_tool("kmem_ls", {"prefix": ""})
+                    assert "projects/demo/ (2)" in ls_res.content[0].text
 
-                # Multi-query search in 1 call
-                search_res = await session.call_tool(
-                    "kmem_search",
-                    {
-                        "query": ["Canvas", "scaling"],
-                        "scope": "projects/demo",
-                        "mode": "fts",
-                    },
-                )
-                search_text = search_res.content[0].text
-                assert "projects/demo/overview" in search_text
-                assert "projects/demo/status" in search_text
+                    # Multi-query search in 1 call
+                    search_res = await session.call_tool(
+                        "kmem_search",
+                        {
+                            "query": ["Canvas", "scaling"],
+                            "scope": "projects/demo",
+                            "mode": "fts",
+                        },
+                    )
+                    search_text = search_res.content[0].text
+                    assert "projects/demo/overview" in search_text
+                    assert "projects/demo/status" in search_text
 
-                # Partial edit via kmem_edit in 1 call
-                edit_res = await session.call_tool(
-                    "kmem_edit",
-                    {
-                        "path": "projects/demo/status",
-                        "append": "Tested over MCP.",
-                        "add_tags": ["verified"],
-                    },
-                )
-                assert "updated: projects/demo/status" in edit_res.content[0].text
+                    # Partial edit via kmem_edit in 1 call
+                    edit_res = await session.call_tool(
+                        "kmem_edit",
+                        {
+                            "path": "projects/demo/status",
+                            "append": "Tested over MCP.",
+                            "add_tags": ["verified"],
+                        },
+                    )
+                    assert "updated: projects/demo/status" in edit_res.content[0].text
 
-                # Multi-path get in 1 call
-                get_res = await session.call_tool(
-                    "kmem_get",
-                    {"path": ["projects/demo/overview", "projects/demo/status"]},
-                )
-                get_text = get_res.content[0].text
-                assert "Canvas 2D browser game" in get_text
-                assert "Integer scaling fixed" in get_text
-                assert "Tested over MCP." in get_text
+                    # Multi-path get in 1 call
+                    get_res = await session.call_tool(
+                        "kmem_get",
+                        {"path": ["projects/demo/overview", "projects/demo/status"]},
+                    )
+                    get_text = get_res.content[0].text
+                    assert "Canvas 2D browser game" in get_text
+                    assert "Integer scaling fixed" in get_text
+                    assert "Tested over MCP." in get_text
 
-                status_res = await session.call_tool("kmem_status", {})
-                assert "nodes: 2" in status_res.content[0].text
+                    status_res = await session.call_tool("kmem_status", {})
+                    assert "nodes: 2" in status_res.content[0].text
 
-                # Recursive delete subtree in 1 call
-                rm_res = await session.call_tool(
-                    "kmem_rm", {"path": "projects/demo", "recursive": True}
-                )
-                assert "removed: projects/demo (2)" in rm_res.content[0].text
+                    # Recursive delete subtree in 1 call
+                    rm_res = await session.call_tool(
+                        "kmem_rm", {"path": "projects/demo", "recursive": True}
+                    )
+                    assert "removed: projects/demo (2)" in rm_res.content[0].text
 
     anyio.run(_run)

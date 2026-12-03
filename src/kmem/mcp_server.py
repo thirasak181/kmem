@@ -52,7 +52,14 @@ def _with_service(fn):
             return fn(svc, cfg)
         finally:
             store.close()
-    except (ValidationError, SecurityError, FileNotFoundError, ValueError, RuntimeError) as exc:
+    except (
+        ValidationError,
+        SecurityError,
+        FileNotFoundError,
+        ValueError,
+        RuntimeError,
+        OSError,
+    ) as exc:
         return f"error: {exc}"
 
 
@@ -175,7 +182,14 @@ def tool_model_list() -> str:
     try:
         cfg = load_config(default_config_path())
         return format_models(list_models_status(cfg))
-    except (ValidationError, SecurityError, FileNotFoundError, ValueError, RuntimeError) as exc:
+    except (
+        ValidationError,
+        SecurityError,
+        FileNotFoundError,
+        ValueError,
+        RuntimeError,
+        OSError,
+    ) as exc:
         return f"error: {exc}"
 
 

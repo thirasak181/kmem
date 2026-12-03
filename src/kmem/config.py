@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import tomllib
@@ -8,27 +9,41 @@ from pathlib import Path
 
 from kmem.models import ModelSpec
 
+_log = logging.getLogger(__name__)
+
+
+def _require_home() -> Path:
+    try:
+        return Path.home()
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "Cannot determine home directory (container/unmapped UID). "
+            "Set KMEM_CONFIG_PATH, KMEM_DB_PATH, and KMEM_MODELS_DIR (or XDG_CONFIG_HOME/XDG_DATA_HOME)."
+        ) from exc
+
 
 def default_config_dir() -> Path:
     if env_xdg := os.environ.get("XDG_CONFIG_HOME"):
         return Path(env_xdg).expanduser() / "kmem"
     if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-        return base.expanduser() / "kmem"
+        if appdata := os.environ.get("APPDATA"):
+            return Path(appdata).expanduser() / "kmem"
+        return _require_home() / "AppData" / "Roaming" / "kmem"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "kmem"
-    return Path.home() / ".config" / "kmem"
+        return _require_home() / "Library" / "Application Support" / "kmem"
+    return _require_home() / ".config" / "kmem"
 
 
 def default_data_dir() -> Path:
     if env_xdg := os.environ.get("XDG_DATA_HOME"):
         return Path(env_xdg).expanduser() / "kmem"
     if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-        return base.expanduser() / "kmem"
+        if local_appdata := os.environ.get("LOCALAPPDATA"):
+            return Path(local_appdata).expanduser() / "kmem"
+        return _require_home() / "AppData" / "Local" / "kmem"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "kmem"
-    return Path.home() / ".local" / "share" / "kmem"
+        return _require_home() / "Library" / "Application Support" / "kmem"
+    return _require_home() / ".local" / "share" / "kmem"
 
 
 def default_config_path() -> Path:
@@ -118,13 +133,19 @@ def ensure_secure_dir(path: Path) -> None:
     for directory in reversed(missing):
         directory.mkdir(exist_ok=True)
         if os.name == "posix":
-            os.chmod(directory, 0o700)
+            try:
+                os.chmod(directory, 0o700)
+            except OSError as exc:
+                _log.warning("Could not chmod 0700 on %s: %s", directory, exc)
 
 
 def ensure_secure_file(path: Path) -> None:
     """Enforce owner-only 0600 permissions on an existing file on POSIX."""
     if os.name == "posix" and path.exists():
-        os.chmod(path, 0o600)
+        try:
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            _log.warning("Could not chmod 0600 on %s: %s", path, exc)
 
 
 def _parse_bool(raw: str) -> bool:

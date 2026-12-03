@@ -18,7 +18,7 @@ vector = [
     "numpy>=1.26",
 ]
 mcp = [
-    "mcp>=1.2",
+    "mcp>=1.2,<2",
 ]
 dev = [
     "pytest>=8.0",

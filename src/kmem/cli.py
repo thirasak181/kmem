@@ -140,7 +140,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mpull.add_argument("--models-dir", default=None, help="Override base models directory")
     p_mpull.add_argument("--activate", action="store_true", help="Set as active_model after downloading")
 
+    p_doc = sub.add_parser("doctor", help="Verify environment, SQLite FTS5, ONNX runtime, and optional model inference")
+    p_doc.add_argument("--check-model", action="store_true", help="Load active ONNX model and run 1 smoke inference")
+
     return parser
+
+
+def _configure_utf8_stdio() -> None:
+    for stream, raw_stream in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__)):
+        if stream is raw_stream and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 def _open_service(cfg: KmemConfig) -> tuple[KnowledgeStore, KnowledgeService]:
@@ -149,6 +161,7 @@ def _open_service(cfg: KmemConfig) -> tuple[KnowledgeStore, KnowledgeService]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = _build_parser()
     args = parser.parse_args(argv)
     cfg_path = default_config_path()
@@ -183,6 +196,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         cfg = load_config(cfg_path)
+
+        if args.command == "doctor":
+            from kmem.doctor import run_doctor
+
+            ok, report = run_doctor(cfg, check_model=args.check_model)
+            print(report)
+            return 0 if ok else 1
 
         if args.command == "model":
             if args.model_action == "list":

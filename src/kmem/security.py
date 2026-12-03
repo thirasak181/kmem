@@ -97,13 +97,18 @@ def validate_local_file_path(
                     f"Access to sensitive Windows path blocked: {resolved}"
                 )
 
-    home = Path.home().resolve()
-    for rel in _SENSITIVE_HOME_REL:
-        blocked = (home / rel).resolve()
-        if resolved == blocked or resolved.is_relative_to(blocked):
-            raise SecurityError(
-                f"Access to sensitive credential path blocked: {resolved}"
-            )
+    try:
+        home = Path.home().resolve()
+    except RuntimeError:
+        home = None
+
+    if home is not None:
+        for rel in _SENSITIVE_HOME_REL:
+            blocked = (home / rel).resolve()
+            if resolved == blocked or resolved.is_relative_to(blocked):
+                raise SecurityError(
+                    f"Access to sensitive credential path blocked: {resolved}"
+                )
 
     if allowed_roots:
         resolved_roots = [r.expanduser().resolve() for r in allowed_roots]
