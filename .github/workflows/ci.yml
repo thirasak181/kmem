@@ -60,7 +60,7 @@ jobs:
         with:
           node-version: "22"
       - name: Install all extras and build tools
-        run: pip install -e ".[dev,vector,mcp]" build
+        run: pip install -e ".[dev,vector,mcp]" build hatchling
       - name: Run test suite
         run: pytest -v -m "not local_model"
       - name: Verify kmem doctor and onnxruntime providers

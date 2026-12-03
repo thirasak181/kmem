@@ -62,10 +62,12 @@ def test_save_and_reload_config_permissions(tmp_path: Path) -> None:
 
 
 def test_legacy_config_infers_default_model_external_weights(tmp_path: Path) -> None:
+    import json
+
     cfg_file = tmp_path / "legacy.toml"
     model_dir = tmp_path / "models" / "embeddinggemma-2-q4"
     cfg_file.write_text(
-        f'[models."embeddinggemma-2-q4"]\nmodel_dir = "{model_dir}"\n'
+        f'[models."embeddinggemma-2-q4"]\nmodel_dir = {json.dumps(str(model_dir))}\n'
         'onnx_file = "onnx/model_q4.onnx"\n',
         encoding="utf-8",
     )
@@ -80,11 +82,13 @@ def test_legacy_config_infers_default_model_external_weights(tmp_path: Path) -> 
 
 
 def test_legacy_e5_config_uses_existing_repository_onnx_file(tmp_path: Path) -> None:
+    import json
+
     cfg_file = tmp_path / "legacy-e5.toml"
     model_dir = tmp_path / "models" / "e5-small-onnx"
     cfg_file.write_text(
         '[models."e5-small-onnx"]\n'
-        f'model_dir = "{model_dir}"\n'
+        f'model_dir = {json.dumps(str(model_dir))}\n'
         'onnx_file = "onnx/model_quantized.onnx"\n'
         'external_data_file = "onnx/model_quantized.onnx_data"\n'
         'tokenizer_file = "onnx/tokenizer.json"\n',
