@@ -35,6 +35,85 @@ def _node_to_embed_text(node: KnowledgeNode) -> str:
     return "\n".join(parts)
 
 
+def _chunk_text(
+    text: str, chunk_chars: int = 900, overlap: int = 150
+) -> list[str]:
+    clean = text.strip()
+    if not clean:
+        return []
+    if len(clean) <= chunk_chars:
+        return [clean]
+
+    safe_overlap = max(0, min(overlap, chunk_chars // 2))
+    chunks: list[str] = []
+    start = 0
+    total = len(clean)
+    while start < total:
+        end = min(total, start + chunk_chars)
+        if end < total:
+            search_start = max(start + (chunk_chars // 2), end - 150)
+            split_pos = -1
+            for sep in ("\n", " "):
+                pos = clean.rfind(sep, search_start, end)
+                if pos > split_pos:
+                    split_pos = pos
+            if split_pos > start:
+                end = split_pos
+        piece = clean[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= total:
+            break
+        next_start = max(start + 1, end - safe_overlap)
+        start = next_start
+    return chunks
+
+
+def _node_to_embed_chunks(
+    node: KnowledgeNode, chunk_chars: int = 900, overlap: int = 150
+) -> list[str]:
+    full_text = _node_to_embed_text(node)
+    if len(full_text) <= chunk_chars:
+        return [full_text]
+
+    raw_chunks = _chunk_text(full_text, chunk_chars=chunk_chars, overlap=overlap)
+    if len(raw_chunks) <= 1:
+        return raw_chunks or [full_text]
+    out = [raw_chunks[0]]
+    prefix = f"{node.summary}\n"
+    for chunk in raw_chunks[1:]:
+        out.append(chunk if chunk.startswith(prefix) else prefix + chunk)
+    return out
+
+
+def _batch_cosine_sims(
+    query_vec: list[float], candidate_vecs: list[bytes]
+) -> list[float]:
+    if not candidate_vecs:
+        return []
+    dim = len(query_vec)
+    expected_bytes = dim * 4
+    try:
+        import numpy as np
+
+        valid_indices: list[int] = []
+        valid_arrays = []
+        for idx, raw in enumerate(candidate_vecs):
+            if len(raw) == expected_bytes:
+                valid_indices.append(idx)
+                valid_arrays.append(np.frombuffer(raw, dtype="<f4"))
+        sims = [0.0] * len(candidate_vecs)
+        if valid_arrays:
+            mat = np.vstack(valid_arrays)
+            q = np.asarray(query_vec, dtype=np.float32)
+            scores = (mat @ q).tolist()
+            for idx, score in zip(valid_indices, scores, strict=True):
+                sims[idx] = float(score)
+        return sims
+    except ModuleNotFoundError:
+        return [_cosine_sim(query_vec, _unpack_f32(raw)) for raw in candidate_vecs]
+
+
 class KnowledgeService:
     """High-level multi-layer RAG operations enforcing security, CPU-saving mode, and RRF."""
 
@@ -73,17 +152,22 @@ class KnowledgeService:
             return
         try:
             embedder = self._get_embedder(self.config.active_model)
-            vec_bytes = embedder.embed_texts(
-                [_node_to_embed_text(node)], is_query=False
-            )[0]
-            self.store.upsert_vector(
+            chunk_texts = _node_to_embed_chunks(node)
+            vectors = embedder.embed_texts(chunk_texts, is_query=False)
+            chunks_payload = [
+                (idx, text, vec_bytes)
+                for idx, (text, vec_bytes) in enumerate(
+                    zip(chunk_texts, vectors, strict=True)
+                )
+            ]
+            self.store.replace_chunk_vectors(
                 path=node.path,
                 model_id=embedder.model_id,
                 dim=embedder.dim,
                 content_hash=node.content_hash,
-                vector_bytes=vec_bytes,
+                chunks=chunks_payload,
             )
-        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
             # Keep node safely stored in FTS5 as pending if weights/deps are unavailable.
             _LOGGER.warning(
                 "vector embedding deferred for %s; node remains saved in FTS5 and pending: %s",
@@ -235,20 +319,60 @@ class KnowledgeService:
         if mode == "auto" and not self.config.vector_enabled:
             return self.store.fts_search(query, scope=scope, limit=k)
 
-        vec_rows = self.store.get_vectors_for_model(model_id, scope=scope)
-        if not vec_rows:
-            return self.store.fts_search(query, scope=scope, limit=k)
+        chunk_rows = self.store.get_chunk_vectors_for_model(model_id, scope=scope)
+        if not chunk_rows:
+            return [] if mode == "vector" else self.store.fts_search(query, scope=scope, limit=k)
 
-        fts_hits = self.store.fts_search(query, scope=scope, limit=max(k * 3, 15))
-        embedder = self._get_embedder(model_id)
-        q_bytes = embedder.embed_texts([query], is_query=True)[0]
+        fts_hits = (
+            []
+            if mode == "vector"
+            else self.store.fts_search(query, scope=scope, limit=max(k * 3, 15))
+        )
+        try:
+            embedder = self._get_embedder(model_id)
+            q_bytes = embedder.embed_texts([query], is_query=True)[0]
+        except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
+            if mode == "vector":
+                raise
+            _LOGGER.warning(
+                "vector runtime/model unavailable (%s); falling back to FTS5", exc
+            )
+            return fts_hits[:k]
+
         q_vec = _unpack_f32(q_bytes)
+        sims = _batch_cosine_sims(q_vec, [row[3] for row in chunk_rows])
 
-        vec_scored: list[tuple[KnowledgeNode, float]] = []
-        for node, raw_vec in vec_rows:
-            sim = _cosine_sim(q_vec, _unpack_f32(raw_vec))
-            vec_scored.append((node, sim))
+        best_per_path: dict[str, tuple[KnowledgeNode, float, str]] = {}
+        for (node, _chunk_idx, chunk_text, _raw), sim in zip(
+            chunk_rows, sims, strict=True
+        ):
+            prev = best_per_path.get(node.path)
+            if prev is None or sim > prev[1]:
+                best_per_path[node.path] = (node, sim, chunk_text)
+
+        min_score = self.config.min_vector_score
+        vec_scored = [
+            (node, sim, chunk_text)
+            for node, sim, chunk_text in best_per_path.values()
+            if sim >= min_score
+        ]
         vec_scored.sort(key=lambda item: item[1], reverse=True)
+
+        if mode == "vector":
+            return [
+                SearchHit(
+                    path=node.path,
+                    kind=node.kind,
+                    summary=node.summary,
+                    snippet=" ".join(chunk_text.split())[:120]
+                    if chunk_text
+                    else (node.content or node.file_path or node.summary)[:120],
+                    score=round(sim, 4),
+                    source="vector",
+                )
+                for node, sim, chunk_text in vec_scored[:k]
+            ]
+
         top_vec = vec_scored[: max(k * 3, 15)]
 
         rrf_scores: dict[str, float] = {}
@@ -258,10 +382,10 @@ class KnowledgeService:
             rrf_scores[hit.path] = rrf_scores.get(hit.path, 0.0) + 1.0 / (60 + rank)
             hit_meta[hit.path] = hit
 
-        for rank, (node, _sim) in enumerate(top_vec, start=1):
+        for rank, (node, _sim, chunk_text) in enumerate(top_vec, start=1):
             rrf_scores[node.path] = rrf_scores.get(node.path, 0.0) + 1.0 / (60 + rank)
             if node.path not in hit_meta:
-                snippet_src = node.content or node.file_path or node.summary
+                snippet_src = chunk_text or node.content or node.file_path or node.summary
                 hit_meta[node.path] = SearchHit(
                     path=node.path,
                     kind=node.kind,
@@ -357,19 +481,31 @@ class KnowledgeService:
 
         embedder = self._get_embedder(target)
         processed = 0
-        for i in range(0, len(pending), batch_size):
-            batch = pending[i : i + batch_size]
-            texts = [_node_to_embed_text(n) for n in batch]
-            vectors = embedder.embed_texts(texts, is_query=False)
-            for node, vec_bytes in zip(batch, vectors, strict=True):
-                self.store.upsert_vector(
-                    path=node.path,
-                    model_id=embedder.model_id,
-                    dim=embedder.dim,
-                    content_hash=node.content_hash,
-                    vector_bytes=vec_bytes,
-                )
-                processed += 1
+        chunk_items: list[tuple[KnowledgeNode, int, str]] = []
+        for node in pending:
+            chunks = _node_to_embed_chunks(node)
+            for idx, chunk_text in enumerate(chunks):
+                chunk_items.append((node, idx, chunk_text))
+
+        per_node_chunks: dict[str, tuple[KnowledgeNode, list[tuple[int, str, bytes]]]] = {}
+        for i in range(0, len(chunk_items), batch_size):
+            batch = chunk_items[i : i + batch_size]
+            vectors = embedder.embed_texts([item[2] for item in batch], is_query=False)
+            for (node, chunk_idx, chunk_text), vec_bytes in zip(
+                batch, vectors, strict=True
+            ):
+                entry = per_node_chunks.setdefault(node.path, (node, []))
+                entry[1].append((chunk_idx, chunk_text, vec_bytes))
+
+        for node, node_chunks in per_node_chunks.values():
+            self.store.replace_chunk_vectors(
+                path=node.path,
+                model_id=embedder.model_id,
+                dim=embedder.dim,
+                content_hash=node.content_hash,
+                chunks=node_chunks,
+            )
+            processed += 1
 
         stats = self.store.get_stats(target)
         return {

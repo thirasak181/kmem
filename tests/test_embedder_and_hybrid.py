@@ -261,3 +261,83 @@ def test_knowledge_service_edit_partial_append_replace_and_reembed(tmp_path: Pat
         svc.edit("projects/app/status", append="token=ghp_" + "0" * 36)
 
     store.close()
+
+
+def test_search_auto_fallback_when_model_missing_with_existing_vectors(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from kmem.config import KmemConfig
+    from kmem.models import ModelSpec
+    from kmem.search import KnowledgeService
+    from kmem.storage import KnowledgeStore
+
+    # Phase 1: store and embed using a working fake embedder
+    cfg = KmemConfig(
+        db_path=tmp_path / "k.db",
+        vector_enabled=True,
+        active_model="fake-model",
+        models={"fake-model": ModelSpec(model_id="fake-model", dim=4)},
+    )
+    store = KnowledgeStore(cfg.db_path)
+    fake = _FakeEmbedder()
+    svc = KnowledgeService(store, cfg, embedder_factory=lambda _spec: fake)
+    svc.put("finance/tax/2026", "inline", "Tax guide", content="SSF RMF deductions")
+    store.close()
+
+    # Phase 2: reopen with vector_enabled=True, but model directory does NOT exist
+    broken_cfg = KmemConfig(
+        db_path=cfg.db_path,
+        vector_enabled=True,
+        active_model="fake-model",
+        models={
+            "fake-model": ModelSpec(
+                model_id="fake-model", model_dir=str(tmp_path / "missing_dir"), dim=4
+            )
+        },
+    )
+    store2 = KnowledgeStore(broken_cfg.db_path)
+    svc2 = KnowledgeService(store2, broken_cfg)
+    with caplog.at_level("WARNING"):
+        hits = svc2.search("SSF", mode="auto", k=5)
+    assert [h.path for h in hits] == ["finance/tax/2026"]
+    assert hits[0].source == "fts"
+    assert "falling back to FTS5" in caplog.text
+    store2.close()
+
+
+def test_long_note_chunking_and_vector_threshold(tmp_path: Path) -> None:
+    from kmem.config import KmemConfig
+    from kmem.models import ModelSpec
+    from kmem.search import KnowledgeService, _chunk_text
+    from kmem.storage import KnowledgeStore
+
+    long_body = ("Alpha intro section. " * 45) + "\n\n" + ("Python sqlite needle detail. " * 25)
+    chunks = _chunk_text(long_body, chunk_chars=900, overlap=150)
+    assert len(chunks) >= 2
+
+    cfg = KmemConfig(
+        db_path=tmp_path / "k.db",
+        vector_enabled=True,
+        min_vector_score=0.25,
+        active_model="fake-model",
+        models={"fake-model": ModelSpec(model_id="fake-model", dim=4)},
+    )
+    store = KnowledgeStore(cfg.db_path)
+    fake = _FakeEmbedder()
+    svc = KnowledgeService(store, cfg, embedder_factory=lambda _spec: fake)
+    svc.put("notes/long", "inline", "Mixed long doc", content=long_body)
+
+    chunk_rows = store.get_chunk_vectors_for_model("fake-model")
+    assert len(chunk_rows) >= 2
+    assert svc.status()["embedded"] == 1
+
+    # Query "python" matches later chunk (>= 0.25), whereas unrelated query filters out low-sim chunks
+    hits_py = svc.search("python", mode="vector", k=5)
+    assert [h.path for h in hits_py] == ["notes/long"]
+
+    # _FakeEmbedder maps "zzz_unmatched_xyz" to [0,0,1,0]; note with "tax" only is [1,0,0,0] -> sim 0.0 < 0.25
+    svc.put("notes/taxonly", "inline", "Tax", content="Tax rule")
+    hits_unrelated = svc.search("python", mode="vector", k=5)
+    assert all(h.path != "notes/taxonly" for h in hits_unrelated)
+    store.close()
+

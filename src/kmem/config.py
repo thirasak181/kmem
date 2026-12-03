@@ -114,6 +114,7 @@ class KmemConfig:
     max_depth: int = 4
     active_model: str = "embeddinggemma-2-q4"
     allow_secrets: bool = False
+    min_vector_score: float = 0.25
     allowed_file_roots: list[Path] = field(default_factory=list)
     models: dict[str, ModelSpec] = field(default_factory=default_models)
 
@@ -169,6 +170,8 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
             cfg.active_model = str(core["active_model"])
         if "allow_secrets" in core:
             cfg.allow_secrets = bool(core["allow_secrets"])
+        if "min_vector_score" in core:
+            cfg.min_vector_score = float(core["min_vector_score"])
         if "allowed_file_roots" in core:
             cfg.allowed_file_roots = [
                 Path(str(p)).expanduser() for p in core["allowed_file_roots"]
@@ -223,6 +226,8 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
         cfg.vector_enabled = _parse_bool(env_vec)
     if env_model := os.environ.get("KMEM_ACTIVE_MODEL"):
         cfg.active_model = env_model.strip()
+    if env_min_score := os.environ.get("KMEM_MIN_VECTOR_SCORE"):
+        cfg.min_vector_score = float(env_min_score.strip())
 
     return cfg
 
@@ -244,6 +249,7 @@ def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
         f"max_depth = {cfg.max_depth}",
         f"active_model = {_toml_str(cfg.active_model)}",
         f"allow_secrets = {'true' if cfg.allow_secrets else 'false'}",
+        f"min_vector_score = {cfg.min_vector_score}",
     ]
     if cfg.allowed_file_roots:
         roots = ", ".join(_toml_str(str(r)) for r in cfg.allowed_file_roots)
