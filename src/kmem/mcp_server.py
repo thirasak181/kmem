@@ -227,7 +227,7 @@ def create_mcp_server():
         path: Annotated[
             str,
             Field(
-                description="Virtual path (max depth 4, lowercase a-z0-9_-). Put personal prefs/rules under 'user/...', work projects under 'projects/<name>/...' (NOT under 'user/'), other topics at root like 'finance/...'."
+                description="Virtual path (max depth 4, lowercase a-z0-9_-). Personal context: 'user/profile', 'user/prefs/...', 'user/rules/...', 'user/env/...'. Work projects: 'projects/<name>/...' (NOT under 'user/'). Other topics at root: 'finance/...', 'learning/...'."
             ),
         ],
         summary: Annotated[
