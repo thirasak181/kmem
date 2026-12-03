@@ -17,9 +17,12 @@ _SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 _SENSITIVE_SYSTEM_DIRS = (
     Path("/etc"),
+    Path("/private/etc"),
     Path("/proc"),
     Path("/sys"),
     Path("/root"),
+    Path("/var/root"),
+    Path("/private/var/root"),
 )
 
 _SENSITIVE_HOME_REL = (
@@ -77,8 +80,9 @@ def validate_local_file_path(
     resolved = Path(raw_path).expanduser().resolve()
 
     for sys_dir in _SENSITIVE_SYSTEM_DIRS:
-        if resolved == sys_dir or resolved.is_relative_to(sys_dir):
-            raise SecurityError(f"Access to sensitive system path blocked: {resolved}")
+        for candidate in (sys_dir, sys_dir.resolve()):
+            if resolved == candidate or resolved.is_relative_to(candidate):
+                raise SecurityError(f"Access to sensitive system path blocked: {resolved}")
 
     if os.name == "nt":
         windows_sensitive_roots: list[Path] = []

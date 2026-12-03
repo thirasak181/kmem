@@ -41,6 +41,9 @@ def test_container_unset_home_with_env_overrides(
 def test_ensure_secure_handles_chmod_oserror_gracefully(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX chmod semantics")
+
     def _deny_chmod(*_args, **_kwargs) -> None:
         raise PermissionError("Operation not permitted")
 

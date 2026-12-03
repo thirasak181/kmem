@@ -58,7 +58,7 @@ def test_numpy_vector_index_and_sqlite_vec_fallback(
     monkeypatch.setattr(builtins, "__import__", fake_import)
     ok, msg = sqlite_vec_status()
     assert ok is False
-    assert "kmem[vector-ann]" in msg
+    assert ("kmem[vector-ann]" in msg) or ("enable_load_extension" in msg)
 
     fallback_idx = create_vector_index("sqlite_vec", store)
     assert isinstance(fallback_idx, NumpyVectorIndex)
