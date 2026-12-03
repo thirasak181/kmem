@@ -39,13 +39,24 @@ It stores **general knowledge across any domain** (`user/`, `projects/`, `financ
 
 ### 1. Install `kmem`
 
-**Core only (zero third-party dependencies, FTS5 mode):**
+**Zero-Clone Installation (Recommended for end users):**
 ```bash
-pip install -e .
+# Once published to PyPI:
+pip install "kmem[vector,mcp]"
+
+# Or install directly from Git via uv tool / pip without cloning:
+uv tool install "kmem[vector,mcp] @ git+https://github.com/<owner>/kmem.git"
+
+# Or run directly via GHCR / Docker (see Docker section below):
+docker pull ghcr.io/<owner>/kmem:full
 ```
 
-**Full install (with local ONNX vector engine + MCP server):**
+**From Local Source Checkout:**
 ```bash
+# Core only (zero third-party dependencies, FTS5 mode):
+pip install -e .
+
+# Full install (with local ONNX vector engine + MCP server):
 pip install -e ".[vector,mcp]"
 ```
 
@@ -83,26 +94,28 @@ ONNX model files are portable data, but `onnxruntime` is an OS/CPU-architecture-
 
 **Option A — Pull directly from Hugging Face (`kmem model pull`):**
 ```bash
-# Check configured models and whether they are installed locally
+# Inspect built-in ONNX presets and currently configured models
+kmem model presets
 kmem model list
 
-# Pull a built-in ONNX preset (downloads into your kmem models/ folder)
+# Pull a built-in ONNX preset (supports optional --revision & --sha256 verification)
 kmem model pull embeddinggemma-2-q4 --activate
+# Or pull the E5 preset (470 MB ONNX file plus tokenizer):
+kmem model pull e5-small-onnx --activate --revision main
 
 # Or pull any ONNX repo by Hugging Face URL (or owner/repo)
 kmem model pull https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX --activate
-
-# Pull the E5 preset (470 MB ONNX file plus tokenizer):
-kmem model pull e5-small-onnx --activate
 ```
 
 The E5 preset selects its repository's nested tokenizer at `onnx/tokenizer.json`. The built-in EmbeddingGemma presets also download their external weights sidecars; E5 uses the repository's self-contained `onnx/model.onnx` and does not have a sidecar. For other repositories with a non-root tokenizer, pass `--tokenizer-file <relative/path/to/tokenizer.json>`. For custom repositories, kmem checks `<onnx-file>_data` by default, or you can specify another path with `--external-data-file <relative/path>` when the ONNX graph references external data.
 
-**Option B — Use existing local ONNX models already on disk:**
+**Option B — Auto-detect existing local ONNX models on disk (`kmem model detect`):**
 ```bash
+# Scan default models dir or a custom folder and register usable ONNX bundles automatically:
+kmem model detect --dir /path/to/local_ai_models --register
+
+# Or initialize pointing to an existing models directory:
 kmem init --models-dir /path/to/local_ai_models
-# Or override only the active model:
-kmem init --model-dir /path/to/embeddinggemma-2-q4
 ```
 
 ### Default Storage Locations by OS
@@ -187,9 +200,14 @@ kmem get finance/tax/2026
 kmem status
 kmem embed --limit 25
 
-# 5. Switch embedding model without losing existing notes
+# 5. Switch embedding model or tune minimum vector similarity threshold (default 0.25)
 kmem config set active_model embeddinggemma-300m-q4
+kmem config set min_vector_score 0.25
 kmem status
+
+# 6. Export and import portable JSONL backups across OS/containers
+kmem export backup.jsonl
+kmem import backup.jsonl
 ```
 
 ---
@@ -241,16 +259,17 @@ Add to any MCP-compatible client configuration (`mcp_config.json`, `claude_deskt
 }
 ```
 * **Automatic Manual (`instructions`):** `kmem-mcp` sends usage rules directly in the MCP `initialize` handshake (and exposes prompt `kmem_guide`) so connected agents know how to browse and store knowledge immediately.
-* **Exposed MCP Tools (9 tools):**
+* **Exposed MCP Tools (10 tools):**
   * `kmem_ls(prefix="", depth=1)` — Browse one or more hierarchy layers (auto-collapses single-branch chains)
   * `kmem_get(path)` — Read full content or `file_path` for one path or a list of paths in 1 call
   * `kmem_put(path, summary, kind="inline", content=None, file_path=None, tags=None)` — Store `inline`, `file_ref`, or `image_ref`
   * `kmem_edit(path, summary=None, content=None, append=None, old_text=None, new_text=None, ...)` — Partially update, append, or patch an existing node
-  * `kmem_search(query, scope=None, mode="auto", k=5)` — Search via FTS5 or Hybrid RRF (supports multi-query lists)
+  * `kmem_search(query, scope=None, mode="auto", k=5)` — Search via FTS5 or Hybrid RRF (supports multi-query lists and auto-fallback)
   * `kmem_rm(path)` — Delete a node by path
   * `kmem_status()` — Check mode, active model, and pending/stale counts
-  * `kmem_embed(scope=None, limit=50)` — Vectorize pending/stale nodes locally
+  * `kmem_embed(scope=None, limit=50)` — Vectorize pending/stale nodes locally (chunked for long notes)
   * `kmem_model_list()` — List configured local ONNX models and installation status
+  * `kmem_doctor(check_model=False)` — Run read-only environment, FTS5, ONNX runtime, and schema diagnostics
 
 ---
 
@@ -307,6 +326,7 @@ src/kmem/
 ├── formatter.py       # Compact pipe-delimited output
 ├── cli.py             # Standalone CLI entrypoint (`kmem`)
 ├── mcp_server.py      # Optional stdio MCP wrapper (`kmem-mcp`)
+├── transfer.py        # Portable JSONL export & safe import
 └── prompts/
     └── agent-instructions.md
 scripts/

@@ -64,8 +64,63 @@ jobs:
         run: |
           kmem doctor
           python -c "import onnxruntime as ort; p = ort.get_available_providers(); print(p); assert 'CPUExecutionProvider' in p"
+      - name: Run Windows verification script (UTF-8, doctor, MCP)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\verify_windows.ps1
       - name: Build sdist and wheel
         run: python -m build --no-isolation
+
+  real-onnx-smoke:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install kmem[vector,mcp]
+        run: pip install -e ".[vector,mcp]"
+      - name: Cache e5-small-onnx model weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.kmem-ci-models
+          key: kmem-e5-small-onnx-v1
+      - name: Real ONNX model download, inference, and hybrid/Thai smoke test
+        shell: python
+        run: |
+          import os, subprocess, tempfile
+          from pathlib import Path
+
+          models_dir = (Path.home() / ".kmem-ci-models").resolve()
+          models_dir.mkdir(parents=True, exist_ok=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              env = {
+                  **os.environ,
+                  "PYTHONUTF8": "1",
+                  "KMEM_CONFIG_PATH": os.path.join(tmp, "config.toml"),
+                  "KMEM_DB_PATH": os.path.join(tmp, "knowledge.db"),
+                  "KMEM_MODELS_DIR": str(models_dir),
+              }
+              model_root = models_dir / "e5-small-onnx"
+              if (model_root / "onnx" / "model.onnx").is_file() and (model_root / "onnx" / "tokenizer.json").is_file():
+                  subprocess.run(["kmem", "init"], env=env, check=True)
+                  subprocess.run(["kmem", "config", "set", "active_model", "e5-small-onnx"], env=env, check=True)
+              else:
+                  subprocess.run(["kmem", "model", "pull", "e5-small-onnx", "--activate"], env=env, check=True)
+              subprocess.run(["kmem", "config", "set", "vector_enabled", "true"], env=env, check=True)
+              subprocess.run(["kmem", "doctor", "--check-model"], env=env, check=True)
+              subprocess.run(
+                  ["kmem", "put", "user/smoke", "--summary", "ทดสอบคอนเทนเนอร์", "--content", "Cross-OS real ONNX semantic search"],
+                  env=env,
+                  check=True,
+              )
+              fts = subprocess.run(["kmem", "search", "คอนเทนเนอร์", "--mode", "fts"], env=env, check=True, capture_output=True, text=True, encoding="utf-8")
+              assert "user/smoke" in fts.stdout, fts.stdout
+              hyb = subprocess.run(["kmem", "search", "semantic container test", "--mode", "hybrid"], env=env, check=True, capture_output=True, text=True, encoding="utf-8")
+              assert "user/smoke" in hyb.stdout, hyb.stdout
 
   container:
     runs-on: ubuntu-latest
@@ -102,7 +157,7 @@ jobs:
                       async with ClientSession(r, w) as s:
                           await s.initialize()
                           tools = await s.list_tools()
-                          assert len(tools.tools) == 9
+                          assert len(tools.tools) == 10
                           put_res = await s.call_tool('kmem_put', {'path': 'user/container', 'summary': 'container mcp', 'content': 'ok'})
                           assert 'saved: user/container' in put_res.content[0].text
                           res = await s.call_tool('kmem_status', {})

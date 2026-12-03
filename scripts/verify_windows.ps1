@@ -45,7 +45,7 @@ async def run():
         async with ClientSession(r, w) as s:
             await s.initialize()
             tools = await s.list_tools()
-            assert len(tools.tools) == 9, [t.name for t in tools.tools]
+            assert len(tools.tools) == 10, [t.name for t in tools.tools]
             print('MCP_WIN_OK:', len(tools.tools))
 anyio.run(run)
 "
