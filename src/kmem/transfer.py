@@ -18,6 +18,8 @@ from kmem.security import ValidationError
 from kmem.storage import KnowledgeStore
 
 ConflictStrategy = Literal["overwrite", "skip", "newer"]
+DEFAULT_MAX_BUNDLE_MEMBERS = 10_000
+DEFAULT_MAX_BUNDLE_BYTES = 256 * 1024 * 1024
 
 
 def _build_vector_map(
@@ -293,6 +295,30 @@ def import_jsonl(
     )
 
 
+def _resolve_contained_dest(dest_root: Path, rel_sub: str) -> Path:
+    """Resolve rel_sub strictly inside dest_root while rejecting symlinks at any segment."""
+    clean = rel_sub.replace("\\", "/").strip()
+    if not clean or "\x00" in clean or clean.startswith("/") or re.match(r"^[A-Za-z]:", clean):
+        raise ValidationError(f"Unsafe relative destination path: '{rel_sub}'.")
+    parts = clean.split("/")
+    if any(p in {"", ".", ".."} for p in parts):
+        raise ValidationError(f"Unsafe relative destination path segments: '{rel_sub}'.")
+
+    cur = dest_root
+    if cur.is_symlink():
+        raise ValidationError(f"Destination root must not be a symlink: '{cur}'.")
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValidationError(f"Refusing to traverse or overwrite symlink: '{cur}'.")
+
+    resolved_root = dest_root.resolve()
+    resolved_dest = cur.resolve()
+    if not resolved_dest.is_relative_to(resolved_root):
+        raise ValidationError(f"Destination escapes target directory: '{rel_sub}'.")
+    return resolved_dest
+
+
 def import_bundle(
     svc: KnowledgeService,
     bundle_path: Path,
@@ -300,6 +326,8 @@ def import_bundle(
     skip_missing_files: bool = True,
     on_conflict: ConflictStrategy = "overwrite",
     import_vectors: bool = True,
+    max_members: int = DEFAULT_MAX_BUNDLE_MEMBERS,
+    max_total_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
 ) -> dict[str, int]:
     """Import nodes and bundled local files safely from a portable .tar.gz archive."""
     archive = bundle_path.expanduser()
@@ -311,14 +339,27 @@ def import_bundle(
         if files_dest_dir is not None
         else (default_data_dir() / "imported_files")
     )
+    if target_files_root.is_symlink():
+        raise ValidationError(f"Target files directory must not be a symlink: '{target_files_root}'.")
     ensure_secure_dir(target_files_root)
+    resolved_target_root = target_files_root.resolve()
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_root = Path(tmp_dir)
+        resolved_tmp_root = tmp_root.resolve()
+        total_bytes = 0
         with tarfile.open(archive, "r:gz") as tf:
             members = tf.getmembers()
+            if len(members) > max_members:
+                raise ValidationError(
+                    f"Bundle archive exceeds maximum members limit ({len(members)} > {max_members})."
+                )
             for member in members:
                 _validate_tar_member(member, tmp_root)
+                if member.size < 0 or member.size > max_total_bytes:
+                    raise ValidationError(
+                        f"Archive member '{member.name}' exceeds maximum extracted bytes limit ({max_total_bytes})."
+                    )
             for member in members:
                 dest_path = _validate_tar_member(member, tmp_root)
                 if member.isdir():
@@ -328,7 +369,13 @@ def import_bundle(
                     src_fh = tf.extractfile(member)
                     if src_fh is not None:
                         with src_fh, dest_path.open("wb") as out_fh:
-                            shutil.copyfileobj(src_fh, out_fh)
+                            while chunk := src_fh.read(65536):
+                                total_bytes += len(chunk)
+                                if total_bytes > max_total_bytes:
+                                    raise ValidationError(
+                                        f"Bundle archive exceeds maximum extracted bytes limit ({max_total_bytes})."
+                                    )
+                                out_fh.write(chunk)
 
         manifest = tmp_root / "nodes.jsonl"
         if not manifest.is_file():
@@ -342,11 +389,17 @@ def import_bundle(
                 if ".." in clean_rel.split("/") or not clean_rel.startswith("files/"):
                     raise ValidationError(f"Unsafe bundle_relpath in manifest: '{rel}'.")
                 src_extracted = (tmp_root / clean_rel).resolve()
-                if src_extracted.is_file() and src_extracted.is_relative_to(tmp_root.resolve()):
+                if not src_extracted.is_relative_to(resolved_tmp_root):
+                    raise ValidationError(f"Archive entry resolves outside staging directory: '{rel}'.")
+                if src_extracted.is_file():
                     rel_sub = clean_rel.split("/", 1)[1]
-                    final_dest = (target_files_root / rel_sub).resolve()
+                    final_dest = _resolve_contained_dest(target_files_root, rel_sub)
+                    if not final_dest.is_relative_to(resolved_target_root):
+                        raise ValidationError(f"Destination escapes target directory: '{rel_sub}'.")
                     ensure_secure_dir(final_dest.parent)
-                    shutil.copy2(src_extracted, final_dest)
+                    tmp_copy = final_dest.with_name(f".{final_dest.name}.tmp.{os.getpid()}")
+                    shutil.copy2(src_extracted, tmp_copy)
+                    os.replace(tmp_copy, final_dest)
                     ensure_secure_file(final_dest)
                     rec["file_path"] = str(final_dest)
 

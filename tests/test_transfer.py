@@ -187,3 +187,72 @@ def test_export_import_vectors_conflict_and_bundle_security(tmp_path: Path) -> N
     bundle_store.close()
     dst_store.close()
 
+
+def test_import_bundle_blocks_preexisting_symlink_and_enforces_limits(tmp_path: Path) -> None:
+    import io
+    import os
+    import tarfile
+
+    from kmem.security import ValidationError
+    from kmem.transfer import export_bundle, import_bundle
+
+    src_db = tmp_path / "src.db"
+    src_store = KnowledgeStore(src_db)
+    src_svc = KnowledgeService(src_store, KmemConfig(db_path=src_db))
+
+    attached = tmp_path / "report.txt"
+    attached.write_text("quarterly summary content", encoding="utf-8")
+    src_svc.put("notes/doc1", "file_ref", "Report ref", file_path=str(attached))
+
+    bundle_tgz = tmp_path / "bundle.tar.gz"
+    export_bundle(src_store, bundle_tgz)
+    src_store.close()
+
+    dst_db = tmp_path / "dst.db"
+    dst_store = KnowledgeStore(dst_db)
+    dst_svc = KnowledgeService(dst_store, KmemConfig(db_path=dst_db))
+
+    # 1. Pre-existing symlink at destination filename (0_report.txt) -> outside.txt
+    if os.name == "posix":
+        restored_dir = tmp_path / "restored_sym"
+        restored_dir.mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("untouched", encoding="utf-8")
+        (restored_dir / "0_report.txt").symlink_to(outside)
+
+        with pytest.raises(ValidationError):
+            import_bundle(dst_svc, bundle_tgz, files_dest_dir=restored_dir)
+        assert outside.read_text(encoding="utf-8") == "untouched"
+
+        # Pre-existing symlinked subdirectory in manifest bundle_relpath
+        outside_dir = tmp_path / "outside_dir"
+        outside_dir.mkdir()
+        restored_sub_dir = tmp_path / "restored_subdir_sym"
+        restored_sub_dir.mkdir()
+        (restored_sub_dir / "sub").symlink_to(outside_dir)
+
+        sub_tgz = tmp_path / "sub_bundle.tar.gz"
+        with tarfile.open(sub_tgz, "w:gz") as tf:
+            manifest = (
+                b'{"path":"notes/doc2","kind":"file_ref","summary":"Symlink sub","tags":[],'
+                b'"bundle_relpath":"files/sub/escape.txt"}\n'
+            )
+            mi = tarfile.TarInfo("nodes.jsonl")
+            mi.size = len(manifest)
+            tf.addfile(mi, io.BytesIO(manifest))
+            fi = tarfile.TarInfo("files/sub/escape.txt")
+            fi.size = 6
+            tf.addfile(fi, io.BytesIO(b"secret"))
+
+        with pytest.raises(ValidationError):
+            import_bundle(dst_svc, sub_tgz, files_dest_dir=restored_sub_dir)
+        assert not (outside_dir / "escape.txt").exists()
+
+    # 2. Enforce member count and extracted byte limits
+    with pytest.raises(ValidationError, match="members"):
+        import_bundle(dst_svc, bundle_tgz, files_dest_dir=tmp_path / "lim1", max_members=1)
+
+    with pytest.raises(ValidationError, match="bytes"):
+        import_bundle(dst_svc, bundle_tgz, files_dest_dir=tmp_path / "lim2", max_total_bytes=10)
+
+    dst_store.close()
