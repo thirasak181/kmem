@@ -205,3 +205,84 @@ def test_cli_model_list(
     out = capsys.readouterr().out
     assert "embeddinggemma-2-q4" in out
     assert "missing" in out
+
+
+def test_model_presets_and_detect_local_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from kmem.cli import main
+    from kmem.model_manager import detect_local_models, list_presets
+
+    presets = list_presets()
+    preset_ids = {p["preset"] for p in presets}
+    assert {"embeddinggemma-2-q4", "embeddinggemma-300m-q4", "e5-small-onnx"}.issubset(
+        preset_ids
+    )
+
+    scan_root = tmp_path / "custom_models"
+    custom_dir = scan_root / "my-bge-small"
+    (custom_dir / "onnx").mkdir(parents=True)
+    (custom_dir / "onnx" / "model.onnx").write_bytes(b"onnx")
+    (custom_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (custom_dir / "config.json").write_text('{"hidden_size": 384}', encoding="utf-8")
+
+    cfg = KmemConfig(db_path=tmp_path / "k.db")
+    found = detect_local_models(cfg, scan_dir=scan_root, register=True)
+    assert len(found) == 1
+    assert found[0]["model_id"] == "my-bge-small"
+    assert found[0]["dim"] == 384
+    assert "my-bge-small" in cfg.models
+
+    monkeypatch.setenv("KMEM_CONFIG_PATH", str(tmp_path / "cfg" / "config.toml"))
+    monkeypatch.setenv("KMEM_DB_PATH", str(tmp_path / "data" / "k.db"))
+    monkeypatch.setenv("KMEM_MODELS_DIR", str(scan_root))
+
+    assert main(["model", "presets"]) == 0
+    presets_out = capsys.readouterr().out
+    assert "e5-small-onnx" in presets_out
+
+    assert main(["model", "detect", "--dir", str(scan_root), "--register"]) == 0
+    detect_out = capsys.readouterr().out
+    assert "my-bge-small" in detect_out
+
+
+def test_pull_hf_onnx_model_revision_and_sha256_verification(tmp_path: Path) -> None:
+    import hashlib
+
+    cfg = KmemConfig(db_path=tmp_path / "k.db")
+    payload = b"real-onnx-bytes"
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    seen_urls: list[str] = []
+
+    def fake_downloader(url: str, dest: Path) -> bool:
+        seen_urls.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if url.endswith("/onnx/tokenizer.json"):
+            dest.write_text("{}", encoding="utf-8")
+            return True
+        if url.endswith("/onnx/model.onnx"):
+            dest.write_bytes(payload)
+            return True
+        return False
+
+    spec = pull_hf_onnx_model(
+        "e5-small-onnx",
+        cfg,
+        revision="abc1234",
+        sha256=expected_sha,
+        models_dir=tmp_path / "models",
+        downloader=fake_downloader,
+    )
+    assert spec.model_id == "e5-small-onnx"
+    assert any("/resolve/abc1234/onnx/model.onnx" in u for u in seen_urls)
+
+    with pytest.raises(ValidationError, match="SHA-256"):
+        pull_hf_onnx_model(
+            "e5-small-onnx",
+            cfg,
+            revision="abc1234",
+            sha256="0" * 64,
+            models_dir=tmp_path / "models2",
+            downloader=fake_downloader,
+        )
+

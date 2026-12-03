@@ -11,7 +11,7 @@ from pathlib import Path
 
 from kmem.config import KmemConfig, default_config_path, default_models_dir
 from kmem.embedder import create_embedder
-from kmem.model_manager import list_models_status
+from kmem.model_manager import detect_local_models, list_models_status
 
 
 def _check_fts5() -> tuple[bool, str]:
@@ -66,7 +66,17 @@ def run_doctor(cfg: KmemConfig, check_model: bool = False) -> tuple[bool, str]:
         core_ok = False
     _, cfg_msg = _check_writable_dir(cfg_path.parent)
     lines.append(f"config: {cfg_path} [{cfg_msg}]")
-    lines.append(f"db: {cfg.db_path} [{db_msg}]")
+    db_schema_info = ""
+    if cfg.db_path.is_file():
+        try:
+            ro_conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
+            ver_row = ro_conn.execute("PRAGMA user_version;").fetchone()
+            ro_conn.close()
+            if ver_row is not None:
+                db_schema_info = f" | schema: v{int(ver_row[0])}"
+        except sqlite3.Error:
+            pass
+    lines.append(f"db: {cfg.db_path} [{db_msg}]{db_schema_info}")
     lines.append(f"models_dir: {default_models_dir()}")
 
     # Optional [vector] extra
@@ -106,8 +116,28 @@ def run_doctor(cfg: KmemConfig, check_model: bool = False) -> tuple[bool, str]:
     active = models.get(cfg.active_model)
     active_state = "installed" if (active and active["installed"]) else "missing"
     lines.append(
-        f"active_model: {cfg.active_model} ({active_state}) | vector_enabled: {cfg.vector_enabled}"
+        f"active_model: {cfg.active_model} ({active_state}) | vector_enabled: {cfg.vector_enabled} | min_vector_score: {cfg.min_vector_score}"
     )
+    if active_state == "missing":
+        installed_others = [mid for mid, m in models.items() if m["installed"]]
+        if installed_others:
+            lines.append(
+                f"hint: installed model(s) found ({', '.join(installed_others)}) — switch with: kmem config set active_model {installed_others[0]}"
+            )
+        else:
+            detected = [
+                str(d["model_id"])
+                for d in detect_local_models(cfg)
+                if not bool(d["registered"])
+            ]
+            if detected:
+                lines.append(
+                    f"hint: unregistered local model(s) found ({', '.join(detected)}) — register with: kmem model detect --register"
+                )
+            else:
+                lines.append(
+                    "hint: FTS5 keyword/Thai search works with no model; to enable semantic vectors: kmem model pull e5-small-onnx --activate"
+                )
 
     model_ok = True
     if check_model:

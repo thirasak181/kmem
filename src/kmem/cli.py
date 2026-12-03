@@ -12,15 +12,22 @@ from kmem.config import (
     save_config,
 )
 from kmem.formatter import (
+    format_detected_models,
     format_embed_result,
     format_ls,
     format_models,
     format_node,
     format_nodes,
+    format_presets,
     format_search_hits,
     format_status,
 )
-from kmem.model_manager import list_models_status, pull_hf_onnx_model
+from kmem.model_manager import (
+    detect_local_models,
+    list_models_status,
+    list_presets,
+    pull_hf_onnx_model,
+)
 from kmem.models import NodeKind, SearchMode
 from kmem.search import KnowledgeService
 from kmem.security import SecurityError, ValidationError
@@ -119,24 +126,36 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cfg = sub.add_parser("config", help="Get or set configuration options")
     cfg_sub = p_cfg.add_subparsers(dest="cfg_action", required=True)
     p_cfg_get = cfg_sub.add_parser("get")
-    p_cfg_get.add_argument("key", choices=["vector_enabled", "active_model", "max_depth", "db_path"])
+    p_cfg_get.add_argument(
+        "key",
+        choices=["vector_enabled", "active_model", "max_depth", "min_vector_score", "db_path"],
+    )
     p_cfg_set = cfg_sub.add_parser("set")
-    p_cfg_set.add_argument("key", choices=["vector_enabled", "active_model", "max_depth"])
+    p_cfg_set.add_argument(
+        "key",
+        choices=["vector_enabled", "active_model", "max_depth", "min_vector_score"],
+    )
     p_cfg_set.add_argument("value")
 
     p_exp = sub.add_parser("export-prompt", help="Print or install client-agnostic agent instructions")
     p_exp.add_argument("--target", choices=["antigravity", "claude", "cursor", "generic"], default="generic")
     p_exp.add_argument("--install", action="store_true", help="Write prompt to target global/project rule file")
 
-    p_model = sub.add_parser("model", help="List or pull local ONNX embedding models")
+    p_model = sub.add_parser("model", help="List, detect, or pull local ONNX embedding models")
     model_sub = p_model.add_subparsers(dest="model_action", required=True)
     model_sub.add_parser("list", help="List configured ONNX models and installation status")
+    model_sub.add_parser("presets", help="List built-in Hugging Face ONNX presets")
+    p_mdetect = model_sub.add_parser("detect", help="Scan local folders for ONNX embedding bundles")
+    p_mdetect.add_argument("--dir", dest="scan_dir", default=None, help="Directory to scan for model subfolders")
+    p_mdetect.add_argument("--register", action="store_true", help="Register detected models into config")
     p_mpull = model_sub.add_parser("pull", help="Download an ONNX model from Hugging Face")
     p_mpull.add_argument("source", help="Preset name, <owner>/<repo>, or https://huggingface.co/<owner>/<repo>")
     p_mpull.add_argument("--name", default=None, help="Local model_id name in config")
     p_mpull.add_argument("--onnx-file", default=None, help="Relative path to .onnx inside repo (default: onnx/model_q4.onnx)")
     p_mpull.add_argument("--tokenizer-file", default=None, help="Relative path to tokenizer.json inside repo (default: tokenizer.json)")
     p_mpull.add_argument("--external-data-file", default=None, help="Relative path to ONNX external weights data file when required")
+    p_mpull.add_argument("--revision", default="main", help="Hugging Face git ref or commit hash (default: main)")
+    p_mpull.add_argument("--sha256", default=None, help="Optional expected SHA-256 hex digest of downloaded .onnx file")
     p_mpull.add_argument("--models-dir", default=None, help="Override base models directory")
     p_mpull.add_argument("--activate", action="store_true", help="Set as active_model after downloading")
 
@@ -208,6 +227,19 @@ def main(argv: list[str] | None = None) -> int:
             if args.model_action == "list":
                 print(format_models(list_models_status(cfg)))
                 return 0
+            if args.model_action == "presets":
+                print(format_presets(list_presets()))
+                return 0
+            if args.model_action == "detect":
+                detected = detect_local_models(
+                    cfg,
+                    scan_dir=Path(args.scan_dir).expanduser() if args.scan_dir else None,
+                    register=args.register,
+                )
+                if args.register and detected:
+                    save_config(cfg, cfg_path)
+                print(format_detected_models(detected))
+                return 0
             if args.model_action == "pull":
                 spec = pull_hf_onnx_model(
                     source=args.source,
@@ -218,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
                     external_data_file=args.external_data_file,
                     models_dir=Path(args.models_dir).expanduser() if args.models_dir else None,
                     activate=args.activate,
+                    revision=args.revision,
+                    sha256=args.sha256,
                 )
                 save_config(cfg, cfg_path)
                 print(
@@ -243,6 +277,11 @@ def main(argv: list[str] | None = None) -> int:
                 if not 1 <= depth <= 8:
                     raise ValidationError("max_depth must be between 1 and 8")
                 cfg.max_depth = depth
+            elif args.key == "min_vector_score":
+                score = float(args.value)
+                if not 0.0 <= score <= 1.0:
+                    raise ValidationError("min_vector_score must be between 0.0 and 1.0")
+                cfg.min_vector_score = score
             save_config(cfg, cfg_path)
             print(f"{args.key}={getattr(cfg, args.key)}")
             return 0

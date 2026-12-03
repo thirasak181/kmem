@@ -96,3 +96,25 @@ def format_models(items: list[dict[str, object]]) -> str:
             f"{mark} {item['model_id']} | {state} | {item['dim']}d | {item['model_dir']}"
         )
     return "\n".join(lines)
+
+
+def format_presets(items: list[dict[str, object]]) -> str:
+    lines: list[str] = []
+    for item in items:
+        lines.append(
+            f"{item['preset']} | {item['dim']}d | {item['repo']} | {item['onnx_file']}"
+        )
+    return "\n".join(lines)
+
+
+def format_detected_models(items: list[dict[str, object]]) -> str:
+    if not items:
+        return "(no local ONNX models detected)"
+    lines: list[str] = []
+    for item in items:
+        mark = "*" if item["active"] else " "
+        reg = "registered" if item["registered"] else "unregistered"
+        lines.append(
+            f"{mark} {item['model_id']} | {reg} | {item['dim']}d | {item['onnx_file']} | {item['model_dir']}"
+        )
+    return "\n".join(lines)

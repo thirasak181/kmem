@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,148 @@ HF_ONNX_PRESETS: dict[str, dict[str, object]] = {
 
 _REPO_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_REVISION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+_ONNX_CANDIDATES = (
+    "onnx/model_q4.onnx",
+    "onnx/model_quantized.onnx",
+    "onnx/model.onnx",
+    "model_q4.onnx",
+    "model.onnx",
+)
+_TOKENIZER_CANDIDATES = ("onnx/tokenizer.json", "tokenizer.json")
+
+
+def list_presets() -> list[dict[str, object]]:
+    """Return built-in Hugging Face ONNX model presets."""
+    items: list[dict[str, object]] = []
+    for preset_id, meta in HF_ONNX_PRESETS.items():
+        items.append(
+            {
+                "preset": preset_id,
+                "repo": str(meta["repo"]),
+                "dim": int(meta["dim"]),
+                "onnx_file": str(meta["onnx_file"]),
+                "tokenizer_file": str(meta.get("tokenizer_file", "tokenizer.json")),
+                "external_data_file": meta.get("external_data_file"),
+            }
+        )
+    return items
+
+
+def _infer_dim_from_config_json(model_dir: Path, fallback: int = 768) -> int:
+    for rel in ("config.json", "onnx/config.json"):
+        cfg_file = model_dir / rel
+        if cfg_file.is_file():
+            try:
+                data = json.loads(cfg_file.read_text(encoding="utf-8"))
+                if isinstance(data.get("hidden_size"), int):
+                    return int(data["hidden_size"])
+            except (OSError, ValueError):
+                pass
+    return fallback
+
+
+def detect_local_models(
+    cfg: KmemConfig,
+    scan_dir: Path | None = None,
+    register: bool = False,
+) -> list[dict[str, object]]:
+    """Scan local directories for usable ONNX + tokenizer bundles and optionally register them."""
+    search_roots: list[Path] = []
+    if scan_dir is not None:
+        search_roots.append(scan_dir.expanduser())
+    else:
+        search_roots.append(default_models_dir())
+        for spec in cfg.models.values():
+            if spec.model_dir:
+                search_roots.append(Path(spec.model_dir).expanduser().parent)
+
+    seen_roots: set[Path] = set()
+    candidates: list[Path] = []
+    for root in search_roots:
+        resolved_root = root.resolve() if root.exists() else root
+        if resolved_root in seen_roots or not root.is_dir():
+            continue
+        seen_roots.add(resolved_root)
+        for child in sorted(root.iterdir()):
+            if child.is_dir():
+                candidates.append(child)
+
+    detected: list[dict[str, object]] = []
+    seen_dirs: set[Path] = set()
+    for candidate in candidates:
+        resolved_dir = candidate.resolve()
+        if resolved_dir in seen_dirs:
+            continue
+
+        dir_name = candidate.name.lower()
+        existing = cfg.models.get(candidate.name) or cfg.models.get(dir_name)
+        onnx_rel: str | None = None
+        tok_rel: str | None = None
+
+        if existing is not None:
+            if (candidate / existing.onnx_file).is_file():
+                onnx_rel = existing.onnx_file
+            if (candidate / existing.tokenizer_file).is_file():
+                tok_rel = existing.tokenizer_file
+
+        if onnx_rel is None:
+            for rel in _ONNX_CANDIDATES:
+                if (candidate / rel).is_file():
+                    onnx_rel = rel
+                    break
+        if tok_rel is None:
+            for rel in _TOKENIZER_CANDIDATES:
+                if (candidate / rel).is_file():
+                    tok_rel = rel
+                    break
+
+        if onnx_rel is None or tok_rel is None:
+            continue
+
+        seen_dirs.add(resolved_dir)
+        ext_rel = f"{onnx_rel}_data"
+        has_ext = (candidate / ext_rel).is_file()
+        model_id = _validate_model_id(existing.model_id if existing else dir_name)
+        preset = HF_ONNX_PRESETS.get(model_id)
+        fallback_dim = (
+            existing.dim
+            if existing is not None
+            else (int(preset["dim"]) if preset else 768)
+        )
+        dim = _infer_dim_from_config_json(candidate, fallback=fallback_dim)
+
+        already_registered = model_id in cfg.models
+        if register and not already_registered:
+            cfg.models[model_id] = ModelSpec(
+                model_id=model_id,
+                backend="onnx_local",
+                model_dir=str(candidate),
+                onnx_file=onnx_rel,
+                external_data_file=ext_rel if has_ext else None,
+                tokenizer_file=tok_rel,
+                dim=dim,
+                max_length=512,
+                query_prefix=str(preset["query_prefix"]) if preset else "",
+                passage_prefix=str(preset["passage_prefix"]) if preset else "",
+            )
+            already_registered = True
+
+        detected.append(
+            {
+                "model_id": model_id,
+                "model_dir": str(candidate),
+                "onnx_file": onnx_rel,
+                "tokenizer_file": tok_rel,
+                "external_data_file": ext_rel if has_ext else None,
+                "dim": dim,
+                "registered": already_registered,
+                "active": model_id == cfg.active_model,
+            }
+        )
+    return detected
 
 
 def parse_hf_source(source: str) -> tuple[str, str, dict[str, object] | None]:
@@ -167,8 +310,23 @@ def pull_hf_onnx_model(
     downloader: Callable[[str, Path], bool] | None = None,
     tokenizer_file: str | None = None,
     external_data_file: str | None = None,
+    revision: str = "main",
+    sha256: str | None = None,
 ) -> ModelSpec:
     """Download an ONNX embedding model + tokenizer from Hugging Face into the local models directory."""
+    clean_rev = revision.strip()
+    if not clean_rev or ".." in clean_rev or not _REVISION_RE.match(clean_rev):
+        raise ValidationError(f"Invalid Hugging Face revision: '{revision}'.")
+
+    expected_sha256: str | None = None
+    if sha256 is not None and sha256.strip():
+        candidate_sha = sha256.strip().lower()
+        if candidate_sha.startswith("sha256:"):
+            candidate_sha = candidate_sha.split(":", 1)[1].strip()
+        if not _SHA256_RE.match(candidate_sha):
+            raise ValidationError("sha256 must be a 64-character hexadecimal digest.")
+        expected_sha256 = candidate_sha
+
     default_name, repo, preset = parse_hf_source(source)
     target_name = _validate_model_id(name or default_name)
 
@@ -200,7 +358,7 @@ def pull_hf_onnx_model(
         raise ValidationError("Model directory resolves outside the configured models directory.")
 
     dl = downloader or _urllib_download
-    base_url = f"https://huggingface.co/{repo}/resolve/main"
+    base_url = f"https://huggingface.co/{repo}/resolve/{clean_rev}"
 
     def destination(rel_path: str) -> Path:
         dest = model_dir.joinpath(*rel_path.split("/"))
@@ -220,6 +378,14 @@ def pull_hf_onnx_model(
             f"ONNX model file '{rel_onnx}' not found in '{repo}'. "
             "kmem requires ONNX-format models (use --onnx-file if the file path differs)."
         )
+
+    if expected_sha256 is not None:
+        digest = hashlib.sha256(onnx_dest.read_bytes()).hexdigest().lower()
+        if digest != expected_sha256:
+            onnx_dest.unlink(missing_ok=True)
+            raise ValidationError(
+                f"SHA-256 mismatch for '{rel_onnx}': expected {expected_sha256}, got {digest}."
+            )
 
     has_external_data = dl(
         f"{base_url}/{rel_data}", destination(rel_data)
