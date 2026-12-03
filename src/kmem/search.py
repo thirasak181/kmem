@@ -6,7 +6,7 @@ from collections.abc import Callable
 from kmem.config import KmemConfig
 from kmem.embedder import Embedder, create_embedder
 from kmem.models import KnowledgeNode, ModelSpec, NodeKind, SearchHit, SearchMode
-from kmem.security import check_no_secrets, validate_local_file_path
+from kmem.security import ValidationError, check_no_secrets, validate_local_file_path
 from kmem.storage import KnowledgeStore
 
 
@@ -65,14 +65,34 @@ class KnowledgeService:
     def get_many(self, paths: list[str]) -> list[tuple[str, KnowledgeNode | None]]:
         return [(p, self.store.get(p)) for p in paths]
 
-    def put(
+    def _maybe_auto_embed(self, node: KnowledgeNode) -> None:
+        if not self.config.vector_enabled:
+            return
+        try:
+            embedder = self._get_embedder(self.config.active_model)
+            vec_bytes = embedder.embed_texts(
+                [_node_to_embed_text(node)], is_query=False
+            )[0]
+            self.store.upsert_vector(
+                path=node.path,
+                model_id=embedder.model_id,
+                dim=embedder.dim,
+                content_hash=node.content_hash,
+                vector_bytes=vec_bytes,
+            )
+        except (FileNotFoundError, RuntimeError, ValueError):
+            # Keep node safely stored in FTS5 as pending if weights/deps are unavailable.
+            pass
+
+    def _validate_and_persist(
         self,
         path: str,
         kind: NodeKind,
         summary: str,
-        content: str | None = None,
-        file_path: str | None = None,
-        tags: list[str] | None = None,
+        content: str | None,
+        file_path: str | None,
+        tags: list[str] | None,
+        validate_file: bool = True,
     ) -> KnowledgeNode:
         if not self.config.allow_secrets:
             check_no_secrets(summary)
@@ -83,8 +103,8 @@ class KnowledgeService:
             if file_path is not None:
                 check_no_secrets(file_path)
 
-        resolved_file: str | None = None
-        if file_path is not None:
+        resolved_file = file_path
+        if file_path is not None and validate_file:
             resolved_file = str(
                 validate_local_file_path(
                     file_path, allowed_roots=self.config.allowed_file_roots or None
@@ -99,25 +119,90 @@ class KnowledgeService:
             file_path=resolved_file,
             tags=tags,
         )
-
-        if self.config.vector_enabled:
-            try:
-                embedder = self._get_embedder(self.config.active_model)
-                vec_bytes = embedder.embed_texts(
-                    [_node_to_embed_text(node)], is_query=False
-                )[0]
-                self.store.upsert_vector(
-                    path=node.path,
-                    model_id=embedder.model_id,
-                    dim=embedder.dim,
-                    content_hash=node.content_hash,
-                    vector_bytes=vec_bytes,
-                )
-            except (FileNotFoundError, RuntimeError, ValueError):
-                # Keep node safely stored in FTS5 as pending if weights/deps are unavailable.
-                pass
-
+        self._maybe_auto_embed(node)
         return node
+
+    def put(
+        self,
+        path: str,
+        kind: NodeKind,
+        summary: str,
+        content: str | None = None,
+        file_path: str | None = None,
+        tags: list[str] | None = None,
+    ) -> KnowledgeNode:
+        return self._validate_and_persist(
+            path=path,
+            kind=kind,
+            summary=summary,
+            content=content,
+            file_path=file_path,
+            tags=tags,
+            validate_file=True,
+        )
+
+    def edit(
+        self,
+        path: str,
+        summary: str | None = None,
+        content: str | None = None,
+        append: str | None = None,
+        old_text: str | None = None,
+        new_text: str | None = None,
+        file_path: str | None = None,
+        tags: list[str] | None = None,
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+    ) -> KnowledgeNode:
+        node = self.store.get(path)
+        if node is None:
+            raise FileNotFoundError(f"not found: {path}")
+
+        if all(
+            v is None
+            for v in (summary, content, append, old_text, new_text, file_path, tags, add_tags, remove_tags)
+        ):
+            raise ValidationError("Specify at least one field to edit.")
+
+        if (old_text is None) != (new_text is None):
+            raise ValidationError("Both old_text and new_text are required for targeted replacement.")
+
+        if content is not None and (append is not None or old_text is not None):
+            raise ValidationError("Cannot combine full content replacement with append or old_text.")
+
+        if node.kind == "image_ref" and any(v is not None for v in (content, append, old_text)):
+            raise ValidationError("image_ref cannot have inline content.")
+
+        next_summary = summary if summary is not None else node.summary
+        if content is not None:
+            next_content: str | None = content
+        elif old_text is not None:
+            existing_body = node.content or ""
+            if not old_text or old_text not in existing_body:
+                raise ValidationError("old_text not found in existing content.")
+            next_content = existing_body.replace(old_text, new_text or "", 1)
+        elif append is not None:
+            existing_body = node.content or ""
+            next_content = f"{existing_body}\n{append}" if existing_body else append
+        else:
+            next_content = node.content
+
+        next_tags = list(tags) if tags is not None else list(node.tags)
+        if add_tags:
+            next_tags.extend(add_tags)
+        if remove_tags:
+            rm_set = {t.strip().lower() for t in remove_tags if t.strip()}
+            next_tags = [t for t in next_tags if t.strip().lower() not in rm_set]
+
+        return self._validate_and_persist(
+            path=node.path,
+            kind=node.kind,
+            summary=next_summary,
+            content=next_content,
+            file_path=file_path if file_path is not None else node.file_path,
+            tags=next_tags,
+            validate_file=file_path is not None,
+        )
 
     def rm(self, path: str, recursive: bool = False) -> int:
         return self.store.delete(path, recursive=recursive)

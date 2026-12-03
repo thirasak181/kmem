@@ -97,6 +97,36 @@ def tool_put(
     return _with_service(_run)
 
 
+def tool_edit(
+    path: str,
+    summary: str | None = None,
+    content: str | None = None,
+    append: str | None = None,
+    old_text: str | None = None,
+    new_text: str | None = None,
+    file_path: str | None = None,
+    tags: list[str] | None = None,
+    add_tags: list[str] | None = None,
+    remove_tags: list[str] | None = None,
+) -> str:
+    """Partially update or append to an existing knowledge node without rewriting unchanged fields."""
+    def _run(svc: KnowledgeService, _cfg) -> str:
+        node = svc.edit(
+            path=path,
+            summary=summary,
+            content=content,
+            append=append,
+            old_text=old_text,
+            new_text=new_text,
+            file_path=file_path,
+            tags=tags,
+            add_tags=add_tags,
+            remove_tags=remove_tags,
+        )
+        return f"updated: {node.path} ({node.kind})"
+    return _with_service(_run)
+
+
 def tool_search(
     query: str | list[str],
     scope: str | None = None,
@@ -233,6 +263,63 @@ def create_mcp_server():
             content=content,
             file_path=file_path,
             tags=tags,
+        )
+
+    @mcp.tool(name="kmem_edit")
+    def kmem_edit(
+        path: Annotated[
+            str,
+            Field(description="Exact virtual path of an existing node to update."),
+        ],
+        summary: Annotated[
+            str | None,
+            Field(description="Optional new 1-line summary (<=120 chars)."),
+        ] = None,
+        content: Annotated[
+            str | None,
+            Field(description="Replace full inline content (cannot combine with append or old_text)."),
+        ] = None,
+        append: Annotated[
+            str | None,
+            Field(description="Append new text/progress lines to the end of existing content without resending old text."),
+        ] = None,
+        old_text: Annotated[
+            str | None,
+            Field(description="Exact existing substring to replace (must provide new_text too)."),
+        ] = None,
+        new_text: Annotated[
+            str | None,
+            Field(description="Replacement text for old_text."),
+        ] = None,
+        file_path: Annotated[
+            str | None,
+            Field(description="Optional updated local file path."),
+        ] = None,
+        tags: Annotated[
+            list[str] | None,
+            Field(description="Replace all tags with this list."),
+        ] = None,
+        add_tags: Annotated[
+            list[str] | None,
+            Field(description="Add tags while keeping existing ones."),
+        ] = None,
+        remove_tags: Annotated[
+            list[str] | None,
+            Field(description="Remove specific tags."),
+        ] = None,
+    ) -> str:
+        """Partially update, append to, or patch an existing node (auto-re-embeds if vector_enabled=true)."""
+        return tool_edit(
+            path=path,
+            summary=summary,
+            content=content,
+            append=append,
+            old_text=old_text,
+            new_text=new_text,
+            file_path=file_path,
+            tags=tags,
+            add_tags=add_tags,
+            remove_tags=remove_tags,
         )
 
     @mcp.tool(name="kmem_search")

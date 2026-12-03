@@ -100,6 +100,7 @@ def test_cli_full_workflow_and_lazy_import(tmp_path: Path) -> None:
     try:
         assert main(["init"]) == 0
         assert main(["put", "user/prefs", "--summary", "Coding style", "--content", "Modular Python", "--tags", "style,python"]) == 0
+        assert main(["edit", "user/prefs", "--append", "And type hints", "--add-tags", "typing"]) == 0
         assert main(["ls"]) == 0
         assert main(["get", "user/prefs"]) == 0
         assert main(["search", "Modular", "--mode", "fts"]) == 0

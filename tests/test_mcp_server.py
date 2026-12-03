@@ -95,6 +95,7 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                     "kmem_ls",
                     "kmem_get",
                     "kmem_put",
+                    "kmem_edit",
                     "kmem_search",
                     "kmem_rm",
                     "kmem_status",
@@ -148,6 +149,17 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                 assert "projects/demo/overview" in search_text
                 assert "projects/demo/status" in search_text
 
+                # Partial edit via kmem_edit in 1 call
+                edit_res = await session.call_tool(
+                    "kmem_edit",
+                    {
+                        "path": "projects/demo/status",
+                        "append": "Tested over MCP.",
+                        "add_tags": ["verified"],
+                    },
+                )
+                assert "updated: projects/demo/status" in edit_res.content[0].text
+
                 # Multi-path get in 1 call
                 get_res = await session.call_tool(
                     "kmem_get",
@@ -156,6 +168,7 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                 get_text = get_res.content[0].text
                 assert "Canvas 2D browser game" in get_text
                 assert "Integer scaling fixed" in get_text
+                assert "Tested over MCP." in get_text
 
                 status_res = await session.call_tool("kmem_status", {})
                 assert "nodes: 2" in status_res.content[0].text

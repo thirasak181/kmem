@@ -191,3 +191,64 @@ def test_auto_embed_on_put_and_batch_get_search_many(tmp_path: Path) -> None:
 
     assert svc.rm("projects/kmem", recursive=True) == 1
     store.close()
+
+
+def test_knowledge_service_edit_partial_append_replace_and_reembed(tmp_path: Path) -> None:
+    from kmem.config import KmemConfig
+    from kmem.models import ModelSpec
+    from kmem.search import KnowledgeService
+    from kmem.security import SecurityError, ValidationError
+    from kmem.storage import KnowledgeStore
+
+    cfg = KmemConfig(
+        db_path=tmp_path / "k.db",
+        vector_enabled=True,
+        active_model="fake-model",
+        models={"fake-model": ModelSpec(model_id="fake-model", dim=4)},
+    )
+    store = KnowledgeStore(cfg.db_path)
+    fake = _FakeEmbedder()
+    svc = KnowledgeService(store, cfg, embedder_factory=lambda _spec: fake)
+
+    svc.put(
+        "projects/app/status",
+        "inline",
+        "Initial status",
+        content="Step 1 done.",
+        tags=["app", "wip"],
+    )
+    assert fake.calls == 1
+
+    # Append + add/remove tags without touching summary
+    edited = svc.edit(
+        "projects/app/status",
+        append="Step 2 done.",
+        add_tags=["v1"],
+        remove_tags=["wip"],
+    )
+    assert edited.summary == "Initial status"
+    assert edited.content == "Step 1 done.\nStep 2 done."
+    assert edited.tags == ["app", "v1"]
+    assert fake.calls == 2
+    assert svc.status() == {"total": 1, "embedded": 1, "pending": 0, "stale": 0}
+
+    # Targeted replace + summary update
+    edited2 = svc.edit(
+        "projects/app/status",
+        summary="Updated status",
+        old_text="Step 2 done.",
+        new_text="Step 2 verified.",
+    )
+    assert edited2.summary == "Updated status"
+    assert edited2.content == "Step 1 done.\nStep 2 verified."
+    assert fake.calls == 3
+
+    # Error cases: missing node, missing old_text, secret in append
+    with pytest.raises(FileNotFoundError):
+        svc.edit("projects/app/missing", summary="nope")
+    with pytest.raises(ValidationError):
+        svc.edit("projects/app/status", old_text="not present", new_text="x")
+    with pytest.raises(SecurityError):
+        svc.edit("projects/app/status", append="token=ghp_" + "0" * 36)
+
+    store.close()

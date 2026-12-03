@@ -85,6 +85,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_put.add_argument("--image", dest="image_path", default=None, help="Local image reference path")
     p_put.add_argument("--tags", default="", help="Comma-separated tags")
 
+    p_edit = sub.add_parser("edit", help="Partially update or append to an existing node")
+    p_edit.add_argument("path", help="Existing virtual path")
+    p_edit.add_argument("--summary", default=None, help="New 1-line summary")
+    p_edit.add_argument("--content", default=None, help="Replace full inline content")
+    p_edit.add_argument("--append", default=None, help="Append text to existing content")
+    p_edit.add_argument("--old-text", default=None, help="Exact substring to replace")
+    p_edit.add_argument("--new-text", default=None, help="Replacement text for --old-text")
+    p_edit.add_argument("--file", dest="file_path", default=None, help="Update local file path")
+    p_edit.add_argument("--tags", default=None, help="Replace tags (comma-separated)")
+    p_edit.add_argument("--add-tags", default=None, help="Add tags (comma-separated)")
+    p_edit.add_argument("--remove-tags", default=None, help="Remove tags (comma-separated)")
+
     p_get = sub.add_parser("get", help="Read full details for one or more virtual paths")
     p_get.add_argument("paths", nargs="+")
 
@@ -241,6 +253,25 @@ def main(argv: list[str] | None = None) -> int:
                     tags=tags,
                 )
                 print(f"saved: {node.path} ({node.kind})")
+                return 0
+
+            if args.command == "edit":
+                tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags is not None else None
+                add_tags = [t.strip() for t in args.add_tags.split(",") if t.strip()] if args.add_tags else None
+                remove_tags = [t.strip() for t in args.remove_tags.split(",") if t.strip()] if args.remove_tags else None
+                node = svc.edit(
+                    path=args.path,
+                    summary=args.summary,
+                    content=args.content,
+                    append=args.append,
+                    old_text=args.old_text,
+                    new_text=args.new_text,
+                    file_path=args.file_path,
+                    tags=tags,
+                    add_tags=add_tags,
+                    remove_tags=remove_tags,
+                )
+                print(f"updated: {node.path} ({node.kind})")
                 return 0
 
             if args.command == "get":
