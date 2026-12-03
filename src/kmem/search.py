@@ -9,6 +9,7 @@ from kmem.embedder import Embedder, create_embedder
 from kmem.models import KnowledgeNode, ModelSpec, NodeKind, SearchHit, SearchMode
 from kmem.security import ValidationError, check_no_secrets, validate_local_file_path
 from kmem.storage import KnowledgeStore
+from kmem.vector_index import batch_cosine_sims, create_vector_index
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -329,8 +330,8 @@ class KnowledgeService:
         if mode == "auto" and not self.config.vector_enabled:
             return self.store.fts_search(query, scope=scope, limit=k)
 
-        chunk_rows = self.store.get_chunk_vectors_for_model(model_id, scope=scope)
-        if not chunk_rows:
+        vector_index = create_vector_index(self.config.vector_backend, self.store)
+        if not vector_index.has_vectors(model_id, scope=scope):
             return [] if mode == "vector" else self.store.fts_search(query, scope=scope, limit=k)
 
         fts_hits = (
@@ -350,23 +351,13 @@ class KnowledgeService:
             return fts_hits[:k]
 
         q_vec = _unpack_f32(q_bytes)
-        sims = _batch_cosine_sims(q_vec, [row[3] for row in chunk_rows])
-
-        best_per_path: dict[str, tuple[KnowledgeNode, float, str]] = {}
-        for (node, _chunk_idx, chunk_text, _raw), sim in zip(
-            chunk_rows, sims, strict=True
-        ):
-            prev = best_per_path.get(node.path)
-            if prev is None or sim > prev[1]:
-                best_per_path[node.path] = (node, sim, chunk_text)
-
-        min_score = self.config.min_vector_score
-        vec_scored = [
-            (node, sim, chunk_text)
-            for node, sim, chunk_text in best_per_path.values()
-            if sim >= min_score
-        ]
-        vec_scored.sort(key=lambda item: item[1], reverse=True)
+        vec_scored = vector_index.search(
+            q_vec,
+            model_id=model_id,
+            scope=scope,
+            top_k=max(k * 3, 15),
+            min_score=self.config.min_vector_score,
+        )
 
         if mode == "vector":
             return [

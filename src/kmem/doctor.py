@@ -112,6 +112,11 @@ def run_doctor(cfg: KmemConfig, check_model: bool = False) -> tuple[bool, str]:
         mcp_status = f'not installed ({exc.name}; install with: pip install "kmem[mcp]")'
     lines.append(f"[mcp]: {mcp_status}")
 
+    from kmem.vector_index import sqlite_vec_status
+
+    _ann_ok, ann_msg = sqlite_vec_status()
+    lines.append(f"[vector-ann]: {ann_msg}")
+
     models = {str(m["model_id"]): m for m in list_models_status(cfg)}
     active = models.get(cfg.active_model)
     active_state = "installed" if (active and active["installed"]) else "missing"
