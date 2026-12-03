@@ -280,3 +280,98 @@ def test_underscores_are_literal_in_subtree_queries(tmp_path: Path) -> None:
         hit.path for hit in store.fts_search("needle", scope="projects/myxapp")
     ] == ["projects/myxapp/one"]
     store.close()
+
+
+def test_schema_migration_v1_to_v2(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v1.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE nodes (
+            path TEXT PRIMARY KEY,
+            root TEXT NOT NULL,
+            parent TEXT NOT NULL,
+            depth INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            content TEXT,
+            file_path TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            content_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE nodes_fts USING fts5(
+            path UNINDEXED,
+            summary,
+            content,
+            tags,
+            tokenize='unicode61'
+        );
+        CREATE TABLE node_vectors (
+            path TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            dim INTEGER NOT NULL,
+            content_hash TEXT NOT NULL,
+            vector BLOB NOT NULL,
+            embedded_at TEXT NOT NULL,
+            PRIMARY KEY (path, model_id)
+        );
+        INSERT INTO nodes(
+            path, root, parent, depth, kind, summary, content,
+            file_path, tags_json, content_hash, created_at, updated_at
+        ) VALUES (
+            'user/legacy', 'user', 'user', 2, 'inline', 'Legacy summary',
+            'Legacy content', NULL, '["v1"]', 'hash123',
+            '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00'
+        );
+        INSERT INTO nodes_fts(path, summary, content, tags)
+        VALUES ('user/legacy', 'Legacy summary', 'Legacy content', 'v1');
+        INSERT INTO node_vectors(path, model_id, dim, content_hash, vector, embedded_at)
+        VALUES ('user/legacy', 'e5-small-onnx', 4, 'hash123', X'0000803F000000000000000000000000', '2026-01-01T00:00:00+00:00');
+        PRAGMA user_version = 1;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = KnowledgeStore(db_path)
+    assert store.get_schema_version() == 2
+    legacy = store.get("user/legacy")
+    assert legacy is not None
+    assert legacy.summary == "Legacy summary"
+
+    chunk_rows = store.get_chunk_vectors_for_model("e5-small-onnx")
+    assert len(chunk_rows) == 1
+    assert chunk_rows[0][0].path == "user/legacy"
+    assert store.get_stats("e5-small-onnx")["embedded"] == 1
+    assert len(store.list_all_nodes()) == 1
+    store.close()
+
+
+def test_fts_thai_substring_and_or_fallback(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.put(
+        "notes/thai",
+        "inline",
+        "บันทึกการตั้งค่า",
+        content="การทดสอบในคอนเทนเนอร์บนลินุกซ์",
+    )
+    store.put(
+        "notes/multi",
+        "inline",
+        "PostgreSQL backup",
+        content="Configure pg_dump daily rotation",
+    )
+
+    # Spaceless Thai substring should match via LIKE fallback when FTS5 unicode61 misses
+    thai_hits = store.fts_search("คอนเทนเนอร์")
+    assert [h.path for h in thai_hits] == ["notes/thai"]
+
+    # Partial multi-keyword query should fall back from AND to OR
+    or_hits = store.fts_search("PostgreSQL nonexistent_keyword")
+    assert [h.path for h in or_hits] == ["notes/multi"]
+    store.close()
+

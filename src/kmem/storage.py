@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,15 +14,19 @@ from kmem.models import KnowledgeNode, NodeKind, SearchHit
 from kmem.security import ValidationError, sanitize_fts_query, validate_virtual_path
 
 _log = logging.getLogger(__name__)
+CURRENT_SCHEMA_VERSION = 2
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _like_escape(value: str) -> str:
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
 def _path_prefix_pattern(path: str) -> str:
-    escaped = path.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-    return f"{escaped}/%"
+    return f"{_like_escape(path)}/%"
 
 
 def compute_content_hash(
@@ -124,8 +129,27 @@ class KnowledgeStore:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_vectors_model ON node_vectors(model_id);
+
+                CREATE TABLE IF NOT EXISTS node_chunk_vectors (
+                    path TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    chunk_text TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    vector BLOB NOT NULL,
+                    embedded_at TEXT NOT NULL,
+                    PRIMARY KEY (path, model_id, chunk_index),
+                    FOREIGN KEY (path) REFERENCES nodes(path) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chunk_vectors_model ON node_chunk_vectors(model_id);
                 """
             )
+            ver_row = self._conn.execute("PRAGMA user_version;").fetchone()
+            version = int(ver_row[0]) if ver_row else 0
+            if version < CURRENT_SCHEMA_VERSION:
+                self._conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION};")
             self._conn.commit()
         except sqlite3.OperationalError as exc:
             if "fts5" in str(exc).lower():
@@ -133,6 +157,10 @@ class KnowledgeStore:
                     "SQLite FTS5 extension is required by kmem but not available in this Python/SQLite build."
                 ) from exc
             raise
+
+    def get_schema_version(self) -> int:
+        row = self._conn.execute("PRAGMA user_version;").fetchone()
+        return int(row[0]) if row else 0
 
     def close(self) -> None:
         self._conn.close()
@@ -352,22 +380,53 @@ class KnowledgeStore:
                 )
         return expanded
 
-    def fts_search(
-        self, query: str, scope: str | None = None, limit: int = 5
-    ) -> list[SearchHit]:
-        safe_q = sanitize_fts_query(query)
-        if not safe_q:
-            return []
+    def list_all_nodes(self, scope: str | None = None) -> list[KnowledgeNode]:
+        if scope:
+            norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
+            rows = self._conn.execute(
+                "SELECT * FROM nodes WHERE path = ? OR path LIKE ? ESCAPE '!' ORDER BY path",
+                (norm_scope, _path_prefix_pattern(norm_scope)),
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM nodes ORDER BY path").fetchall()
+        return [self._row_to_node(r) for r in rows]
 
-        params: list[object] = [safe_q]
+    def _rows_to_fts_hits(
+        self, rows: list[sqlite3.Row], scale: float = 1.0
+    ) -> list[SearchHit]:
+        hits: list[SearchHit] = []
+        for row in rows:
+            raw_rank = float(row["rank"])
+            # SQLite bm25() returns negative scores where more negative = better match.
+            base_score = (
+                1.0 / (1.0 + max(0.0, raw_rank))
+                if raw_rank >= 0
+                else min(1.0, abs(raw_rank) / (1.0 + abs(raw_rank)))
+            )
+            snippet_src = row["content"] or row["file_path"] or row["summary"]
+            snippet = " ".join(str(snippet_src).split())[:120]
+            hits.append(
+                SearchHit(
+                    path=row["path"],
+                    kind=row["kind"],
+                    summary=row["summary"],
+                    snippet=snippet,
+                    score=round(base_score * scale, 4),
+                    source="fts",
+                )
+            )
+        return hits
+
+    def _run_fts_match(
+        self, fts_expr: str, scope: str | None, limit: int, scale: float
+    ) -> list[SearchHit]:
+        params: list[object] = [fts_expr]
         scope_sql = ""
         if scope:
             norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
             scope_sql = " AND (n.path = ? OR n.path LIKE ? ESCAPE '!')"
             params.extend([norm_scope, _path_prefix_pattern(norm_scope)])
-
         params.append(max(1, limit))
-
         sql = f"""
             SELECT
                 n.path,
@@ -383,29 +442,116 @@ class KnowledgeStore:
             LIMIT ?
         """
         rows = self._conn.execute(sql, params).fetchall()
-        hits: list[SearchHit] = []
+        return self._rows_to_fts_hits(rows, scale=scale)
+
+    def _like_substring_search(
+        self, query: str, scope: str | None, limit: int, exclude_paths: set[str]
+    ) -> list[SearchHit]:
+        tokens = re.findall(r"[\w\u0E00-\u0E7F]+", query, flags=re.UNICODE)
+        if not tokens:
+            stripped = query.strip()
+            if not stripped:
+                return []
+            tokens = [stripped]
+        lowered_tokens = [tok.lower() for tok in dict.fromkeys(tokens)]
+
+        scope_sql = ""
+        params: list[object] = []
+        if scope:
+            norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
+            scope_sql = " WHERE (path = ? OR path LIKE ? ESCAPE '!')"
+            params.extend([norm_scope, _path_prefix_pattern(norm_scope)])
+
+        like_clauses = [
+            "(LOWER(path || ' ' || summary || ' ' || COALESCE(content, '') || ' ' || tags_json) LIKE ? ESCAPE '!')"
+            for _ in lowered_tokens
+        ]
+        like_patterns = [f"%{_like_escape(tok)}%" for tok in lowered_tokens]
+        where_prefix = f"{scope_sql} AND " if scope_sql else " WHERE "
+        sql = (
+            "SELECT path, kind, summary, content, file_path, tags_json, updated_at FROM nodes"
+            f"{where_prefix}({' OR '.join(like_clauses)})"
+            " ORDER BY updated_at DESC"
+            " LIMIT ?"
+        )
+        rows = self._conn.execute(sql, [*params, *like_patterns, max(limit * 4, 40)]).fetchall()
+
+        scored: list[tuple[int, SearchHit]] = []
+        total_toks = max(1, len(lowered_tokens))
         for row in rows:
-            raw_rank = float(row["rank"])
-            # SQLite bm25() returns negative scores where more negative = better match.
-            score = 1.0 / (1.0 + max(0.0, raw_rank)) if raw_rank >= 0 else min(1.0, abs(raw_rank) / (1.0 + abs(raw_rank)))
+            if row["path"] in exclude_paths:
+                continue
+            haystack = " ".join(
+                [
+                    str(row["path"]),
+                    str(row["summary"]),
+                    str(row["content"] or ""),
+                    str(row["tags_json"]),
+                ]
+            ).lower()
+            matched = sum(1 for tok in lowered_tokens if tok in haystack)
+            if matched == 0:
+                continue
             snippet_src = row["content"] or row["file_path"] or row["summary"]
             snippet = " ".join(str(snippet_src).split())[:120]
-            hits.append(
-                SearchHit(
-                    path=row["path"],
-                    kind=row["kind"],
-                    summary=row["summary"],
-                    snippet=snippet,
-                    score=round(score, 4),
-                    source="fts",
+            score = round(0.35 * (matched / total_toks), 4)
+            scored.append(
+                (
+                    matched,
+                    SearchHit(
+                        path=row["path"],
+                        kind=row["kind"],
+                        summary=row["summary"],
+                        snippet=snippet,
+                        score=score,
+                        source="fts",
+                    ),
                 )
             )
-        return hits
+        scored.sort(key=lambda item: (-item[0], -item[1].score, item[1].path))
+        return [hit for _matched, hit in scored[:limit]]
+
+    def fts_search(
+        self, query: str, scope: str | None = None, limit: int = 5
+    ) -> list[SearchHit]:
+        safe_q = sanitize_fts_query(query)
+        if not safe_q:
+            return []
+
+        max_limit = max(1, limit)
+        hits = self._run_fts_match(safe_q, scope=scope, limit=max_limit, scale=1.0)
+        seen = {h.path for h in hits}
+
+        # Stage 2: relax AND to OR + prefix match if Stage 1 returned fewer than limit
+        if len(hits) < max_limit:
+            tokens = re.findall(r"[\w\u0E00-\u0E7F]+", query, flags=re.UNICODE)
+            if tokens:
+                or_terms = " OR ".join(f'"{tok}"*' for tok in dict.fromkeys(tokens))
+                for hit in self._run_fts_match(
+                    or_terms, scope=scope, limit=max_limit, scale=0.8
+                ):
+                    if hit.path not in seen:
+                        hits.append(hit)
+                        seen.add(hit.path)
+                        if len(hits) >= max_limit:
+                            break
+
+        # Stage 3: LIKE substring fallback for spaceless Thai/CJK text
+        if len(hits) < max_limit:
+            for hit in self._like_substring_search(
+                query, scope=scope, limit=max_limit - len(hits), exclude_paths=seen
+            ):
+                hits.append(hit)
+                seen.add(hit.path)
+                if len(hits) >= max_limit:
+                    break
+
+        return hits[:max_limit]
 
     def get_pending_for_model(
         self, model_id: str, scope: str | None = None, limit: int = 50
     ) -> list[KnowledgeNode]:
-        params: list[object] = [model_id]
+        params: list[object] = [model_id, model_id]
         scope_sql = ""
         if scope:
             norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
@@ -417,9 +563,18 @@ class KnowledgeStore:
             f"""
             SELECT n.*
             FROM nodes n
+            LEFT JOIN (
+                SELECT path, MAX(content_hash) AS content_hash
+                FROM node_chunk_vectors
+                WHERE model_id = ?
+                GROUP BY path
+            ) cv ON cv.path = n.path
             LEFT JOIN node_vectors v
                 ON v.path = n.path AND v.model_id = ?
-            WHERE (v.path IS NULL OR v.content_hash != n.content_hash){scope_sql}
+            WHERE (
+                COALESCE(cv.content_hash, v.content_hash) IS NULL
+                OR COALESCE(cv.content_hash, v.content_hash) != n.content_hash
+            ){scope_sql}
             ORDER BY n.updated_at DESC
             LIMIT ?
             """,
@@ -450,6 +605,45 @@ class KnowledgeStore:
                 (path, model_id, dim, content_hash, vector_bytes, now),
             )
 
+    def replace_chunk_vectors(
+        self,
+        path: str,
+        model_id: str,
+        dim: int,
+        content_hash: str,
+        chunks: list[tuple[int, str, bytes]],
+    ) -> None:
+        now = _utc_now()
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM node_chunk_vectors WHERE path = ? AND model_id = ?",
+                (path, model_id),
+            )
+            self._conn.executemany(
+                """
+                INSERT INTO node_chunk_vectors(
+                    path, model_id, chunk_index, chunk_text, dim, content_hash, vector, embedded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (path, model_id, chunk_index, chunk_text, dim, content_hash, vector_bytes, now)
+                    for chunk_index, chunk_text, vector_bytes in chunks
+                ],
+            )
+            if chunks:
+                self._conn.execute(
+                    """
+                    INSERT INTO node_vectors(path, model_id, dim, content_hash, vector, embedded_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(path, model_id) DO UPDATE SET
+                        dim=excluded.dim,
+                        content_hash=excluded.content_hash,
+                        vector=excluded.vector,
+                        embedded_at=excluded.embedded_at
+                    """,
+                    (path, model_id, dim, content_hash, chunks[0][2], now),
+                )
+
     def get_vectors_for_model(
         self, model_id: str, scope: str | None = None
     ) -> list[tuple[KnowledgeNode, bytes]]:
@@ -471,19 +665,78 @@ class KnowledgeStore:
         ).fetchall()
         return [(self._row_to_node(r), bytes(r["vector"])) for r in rows]
 
+    def get_chunk_vectors_for_model(
+        self, model_id: str, scope: str | None = None
+    ) -> list[tuple[KnowledgeNode, int, str, bytes]]:
+        params_chunk: list[object] = [model_id]
+        params_legacy: list[object] = [model_id, model_id]
+        scope_sql = ""
+        scope_params: list[object] = []
+        if scope:
+            norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
+            scope_sql = " AND (n.path = ? OR n.path LIKE ? ESCAPE '!')"
+            scope_params = [norm_scope, _path_prefix_pattern(norm_scope)]
+
+        chunk_rows = self._conn.execute(
+            f"""
+            SELECT n.*, cv.chunk_index, cv.chunk_text, cv.vector
+            FROM node_chunk_vectors cv
+            JOIN nodes n ON n.path = cv.path
+            WHERE cv.model_id = ? AND cv.content_hash = n.content_hash{scope_sql}
+            ORDER BY n.path, cv.chunk_index
+            """,
+            [*params_chunk, *scope_params],
+        ).fetchall()
+
+        results: list[tuple[KnowledgeNode, int, str, bytes]] = [
+            (
+                self._row_to_node(r),
+                int(r["chunk_index"]),
+                str(r["chunk_text"]),
+                bytes(r["vector"]),
+            )
+            for r in chunk_rows
+        ]
+        chunked_paths = {item[0].path for item in results}
+
+        legacy_rows = self._conn.execute(
+            f"""
+            SELECT n.*, v.vector
+            FROM node_vectors v
+            JOIN nodes n ON n.path = v.path
+            WHERE v.model_id = ? AND v.content_hash = n.content_hash
+              AND NOT EXISTS (
+                  SELECT 1 FROM node_chunk_vectors cv
+                  WHERE cv.path = n.path AND cv.model_id = ? AND cv.content_hash = n.content_hash
+              ){scope_sql}
+            """,
+            [*params_legacy, *scope_params],
+        ).fetchall()
+        for r in legacy_rows:
+            node = self._row_to_node(r)
+            if node.path not in chunked_paths:
+                results.append((node, 0, node.summary, bytes(r["vector"])))
+        return results
+
     def get_stats(self, model_id: str) -> dict[str, int]:
         row = self._conn.execute(
             """
             SELECT
                 COUNT(n.path) AS total,
-                SUM(CASE WHEN v.path IS NOT NULL AND v.content_hash = n.content_hash THEN 1 ELSE 0 END) AS embedded,
-                SUM(CASE WHEN v.path IS NULL THEN 1 ELSE 0 END) AS pending,
-                SUM(CASE WHEN v.path IS NOT NULL AND v.content_hash != n.content_hash THEN 1 ELSE 0 END) AS stale
+                SUM(CASE WHEN COALESCE(cv.content_hash, v.content_hash) IS NOT NULL AND COALESCE(cv.content_hash, v.content_hash) = n.content_hash THEN 1 ELSE 0 END) AS embedded,
+                SUM(CASE WHEN COALESCE(cv.content_hash, v.content_hash) IS NULL THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN COALESCE(cv.content_hash, v.content_hash) IS NOT NULL AND COALESCE(cv.content_hash, v.content_hash) != n.content_hash THEN 1 ELSE 0 END) AS stale
             FROM nodes n
+            LEFT JOIN (
+                SELECT path, MAX(content_hash) AS content_hash
+                FROM node_chunk_vectors
+                WHERE model_id = ?
+                GROUP BY path
+            ) cv ON cv.path = n.path
             LEFT JOIN node_vectors v
                 ON v.path = n.path AND v.model_id = ?
             """,
-            (model_id,),
+            (model_id, model_id),
         ).fetchone()
         return {
             "total": int(row["total"] or 0),
