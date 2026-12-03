@@ -190,6 +190,7 @@ class KnowledgeService:
         file_path: str | None,
         tags: list[str] | None,
         validate_file: bool = True,
+        auto_embed: bool = True,
     ) -> KnowledgeNode:
         if not self.config.allow_secrets:
             check_no_secrets(summary)
@@ -216,7 +217,8 @@ class KnowledgeService:
             file_path=resolved_file,
             tags=tags,
         )
-        self._maybe_auto_embed(node)
+        if auto_embed:
+            self._maybe_auto_embed(node)
         return node
 
     def put(
@@ -227,6 +229,7 @@ class KnowledgeService:
         content: str | None = None,
         file_path: str | None = None,
         tags: list[str] | None = None,
+        auto_embed: bool = True,
     ) -> KnowledgeNode:
         return self._validate_and_persist(
             path=path,
@@ -236,6 +239,7 @@ class KnowledgeService:
             file_path=file_path,
             tags=tags,
             validate_file=True,
+            auto_embed=auto_embed,
         )
 
     def edit(

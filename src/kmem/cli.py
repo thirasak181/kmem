@@ -193,16 +193,42 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Verify environment, SQLite FTS5, ONNX runtime, and optional model inference")
     p_doc.add_argument("--check-model", action="store_true", help="Load active ONNX model and run 1 smoke inference")
 
-    p_export = sub.add_parser("export", help="Export knowledge nodes to portable JSONL")
-    p_export.add_argument("file", help="Output .jsonl file path")
+    p_export = sub.add_parser("export", help="Export knowledge nodes to portable JSONL or .tar.gz bundle")
+    p_export.add_argument("file", help="Output .jsonl or .tar.gz file path")
     p_export.add_argument("--scope", default=None, help="Optional virtual path prefix to export")
+    p_export.add_argument(
+        "--include-vectors",
+        action="store_true",
+        help="Include precomputed vectors for active_model in export",
+    )
+    p_export.add_argument(
+        "--bundle-files",
+        action="store_true",
+        help="Package referenced local files into a portable .tar.gz bundle",
+    )
 
-    p_import = sub.add_parser("import", help="Import knowledge nodes from portable JSONL")
-    p_import.add_argument("file", help="Input .jsonl file path")
+    p_import = sub.add_parser("import", help="Import knowledge nodes from portable JSONL or .tar.gz bundle")
+    p_import.add_argument("file", help="Input .jsonl or .tar.gz file path")
     p_import.add_argument(
         "--strict-files",
         action="store_true",
         help="Fail instead of skipping file_ref/image_ref entries whose local file is absent",
+    )
+    p_import.add_argument(
+        "--on-conflict",
+        choices=["overwrite", "skip", "newer"],
+        default="overwrite",
+        help="Conflict handling when virtual path already exists (default: overwrite)",
+    )
+    p_import.add_argument(
+        "--no-vectors",
+        action="store_true",
+        help="Ignore exported vectors and re-embed only if needed",
+    )
+    p_import.add_argument(
+        "--files-dir",
+        default=None,
+        help="Destination folder for extracted files when importing a .tar.gz bundle",
     )
 
     return parser
@@ -473,22 +499,56 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "export":
-                from kmem.transfer import export_jsonl
+                from kmem.transfer import export_bundle, export_jsonl
 
-                count = export_jsonl(store, Path(args.file), scope=args.scope)
-                print(f"exported: {count} -> {Path(args.file).expanduser()}")
+                out_path = Path(args.file)
+                is_bundle = args.bundle_files or out_path.name.endswith((".tar.gz", ".tgz"))
+                if is_bundle:
+                    res = export_bundle(
+                        store,
+                        out_path,
+                        scope=args.scope,
+                        include_vectors=args.include_vectors,
+                        model_id=cfg.active_model,
+                    )
+                    print(
+                        f"exported bundle: {res['nodes']} nodes | {res['files']} files -> {out_path.expanduser()}"
+                    )
+                else:
+                    count = export_jsonl(
+                        store,
+                        out_path,
+                        scope=args.scope,
+                        include_vectors=args.include_vectors,
+                        model_id=cfg.active_model,
+                    )
+                    print(f"exported: {count} -> {out_path.expanduser()}")
                 return 0
 
             if args.command == "import":
-                from kmem.transfer import import_jsonl
+                from kmem.transfer import import_bundle, import_jsonl
 
-                stats = import_jsonl(
-                    svc,
-                    Path(args.file),
-                    skip_missing_files=not args.strict_files,
-                )
+                in_path = Path(args.file)
+                if in_path.name.endswith((".tar.gz", ".tgz")):
+                    stats = import_bundle(
+                        svc,
+                        in_path,
+                        files_dest_dir=Path(args.files_dir).expanduser() if args.files_dir else None,
+                        skip_missing_files=not args.strict_files,
+                        on_conflict=args.on_conflict,
+                        import_vectors=not args.no_vectors,
+                    )
+                else:
+                    stats = import_jsonl(
+                        svc,
+                        in_path,
+                        skip_missing_files=not args.strict_files,
+                        on_conflict=args.on_conflict,
+                        import_vectors=not args.no_vectors,
+                    )
                 print(
-                    f"imported: {stats['imported']} | skipped_missing_files: {stats['skipped']}"
+                    f"imported: {stats['imported']} | skipped_missing_files: {stats['skipped']} "
+                    f"| skipped_conflict: {stats['skipped_conflict']} | vectors_restored: {stats['vectors_restored']}"
                 )
                 return 0
         finally:

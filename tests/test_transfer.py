@@ -46,7 +46,8 @@ def test_export_import_jsonl_roundtrip_and_missing_file_skip(tmp_path: Path) -> 
     dst_store = KnowledgeStore(dst_db)
     dst_svc = KnowledgeService(dst_store, KmemConfig(db_path=dst_db))
     stats = import_jsonl(dst_svc, bundle, skip_missing_files=True)
-    assert stats == {"imported": 1, "skipped": 1}
+    assert stats["imported"] == 1
+    assert stats["skipped"] == 1
 
     node = dst_svc.get("user/prefs/lang")
     assert node is not None
@@ -91,3 +92,98 @@ def test_import_jsonl_enforces_secret_check_and_cli(
     assert main(["import", str(good_jsonl)]) == 0
     out_imp = capsys.readouterr().out
     assert "imported: 1" in out_imp
+
+
+def test_export_import_vectors_conflict_and_bundle_security(tmp_path: Path) -> None:
+    import io
+    import struct
+    import tarfile
+
+    from kmem.models import ModelSpec
+    from kmem.security import ValidationError
+    from kmem.transfer import export_bundle, import_bundle
+
+    class _FakeEmb:
+        model_id = "fake-v"
+        dim = 2
+
+        def embed_texts(self, texts: list[str], is_query: bool = False) -> list[bytes]:
+            return [struct.pack("<2f", 1.0, 0.0) for _ in texts]
+
+    src_db = tmp_path / "src_v.db"
+    src_cfg = KmemConfig(
+        db_path=src_db,
+        vector_enabled=True,
+        active_model="fake-v",
+        models={"fake-v": ModelSpec(model_id="fake-v", dim=2)},
+    )
+    src_store = KnowledgeStore(src_db)
+    src_svc = KnowledgeService(src_store, src_cfg, embedder_factory=lambda _s: _FakeEmb())
+
+    attached = tmp_path / "report.txt"
+    attached.write_text("quarterly summary", encoding="utf-8")
+    src_svc.put("notes/inline1", "inline", "Vec Note", content="Hello vectors")
+    src_svc.put("notes/doc1", "file_ref", "Report ref", file_path=str(attached))
+
+    vec_jsonl = tmp_path / "with_vecs.jsonl"
+    assert export_jsonl(src_store, vec_jsonl, include_vectors=True, model_id="fake-v") == 2
+
+    bundle_tgz = tmp_path / "portable.tar.gz"
+    bundle_stats = export_bundle(
+        src_store, bundle_tgz, include_vectors=True, model_id="fake-v"
+    )
+    assert bundle_stats["nodes"] == 2
+    assert bundle_stats["files"] == 1
+    src_store.close()
+    attached.unlink()
+
+    # Import with vectors restored (active model configured, no embedder called)
+    dst_db = tmp_path / "dst_v.db"
+    dst_cfg = KmemConfig(
+        db_path=dst_db,
+        vector_enabled=True,
+        active_model="fake-v",
+        models={"fake-v": ModelSpec(model_id="fake-v", dim=2)},
+    )
+    dst_store = KnowledgeStore(dst_db)
+
+    def _boom(_spec: ModelSpec) -> _FakeEmb:
+        raise AssertionError("Should not re-embed when vectors are restored or inline skipped")
+
+    dst_svc = KnowledgeService(dst_store, dst_cfg, embedder_factory=_boom)
+    res_vec = import_jsonl(dst_svc, vec_jsonl, skip_missing_files=True, import_vectors=True)
+    assert res_vec["imported"] == 1
+    assert res_vec["skipped"] == 1
+    assert res_vec["vectors_restored"] == 1
+    assert dst_svc.status()["embedded"] == 1
+
+    # on_conflict="skip" leaves existing inline node untouched
+    res_skip = import_jsonl(dst_svc, vec_jsonl, skip_missing_files=True, on_conflict="skip")
+    assert res_skip["skipped_conflict"] == 1
+    assert res_skip["imported"] == 0
+
+    # Bundle import restores attached file into new directory cleanly
+    restored_dir = tmp_path / "restored_files"
+    bundle_db = tmp_path / "dst_bundle.db"
+    bundle_store = KnowledgeStore(bundle_db)
+    bundle_svc = KnowledgeService(bundle_store, KmemConfig(db_path=bundle_db, vector_enabled=False))
+    res_bundle = import_bundle(bundle_svc, bundle_tgz, files_dest_dir=restored_dir)
+    assert res_bundle["imported"] == 2
+    restored_node = bundle_svc.get("notes/doc1")
+    assert restored_node is not None and restored_node.file_path is not None
+    assert Path(restored_node.file_path).is_file()
+    assert Path(restored_node.file_path).read_text(encoding="utf-8") == "quarterly summary"
+
+    # Malicious tar traversal must be rejected
+    evil_tgz = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil_tgz, "w:gz") as tf:
+        info = tarfile.TarInfo(name="../escape.txt")
+        payload = b"pwned"
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    with pytest.raises(ValidationError):
+        import_bundle(bundle_svc, evil_tgz, files_dest_dir=tmp_path / "safe_dir")
+
+    bundle_store.close()
+    dst_store.close()
+
