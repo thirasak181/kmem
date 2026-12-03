@@ -162,6 +162,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Verify environment, SQLite FTS5, ONNX runtime, and optional model inference")
     p_doc.add_argument("--check-model", action="store_true", help="Load active ONNX model and run 1 smoke inference")
 
+    p_export = sub.add_parser("export", help="Export knowledge nodes to portable JSONL")
+    p_export.add_argument("file", help="Output .jsonl file path")
+    p_export.add_argument("--scope", default=None, help="Optional virtual path prefix to export")
+
+    p_import = sub.add_parser("import", help="Import knowledge nodes from portable JSONL")
+    p_import.add_argument("file", help="Input .jsonl file path")
+    p_import.add_argument(
+        "--strict-files",
+        action="store_true",
+        help="Fail instead of skipping file_ref/image_ref entries whose local file is absent",
+    )
+
     return parser
 
 
@@ -373,6 +385,26 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "embed":
                 res = svc.embed_pending(scope=args.scope, limit=args.limit)
                 print(format_embed_result(res))
+                return 0
+
+            if args.command == "export":
+                from kmem.transfer import export_jsonl
+
+                count = export_jsonl(store, Path(args.file), scope=args.scope)
+                print(f"exported: {count} -> {Path(args.file).expanduser()}")
+                return 0
+
+            if args.command == "import":
+                from kmem.transfer import import_jsonl
+
+                stats = import_jsonl(
+                    svc,
+                    Path(args.file),
+                    skip_missing_files=not args.strict_files,
+                )
+                print(
+                    f"imported: {stats['imported']} | skipped_missing_files: {stats['skipped']}"
+                )
                 return 0
         finally:
             store.close()

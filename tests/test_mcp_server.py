@@ -9,6 +9,7 @@ import pytest
 
 from kmem.mcp_server import (
     create_mcp_server,
+    tool_doctor,
     tool_get,
     tool_ls,
     tool_model_list,
@@ -56,6 +57,10 @@ def test_mcp_tool_handlers_and_server_registration(
     models_out = tool_model_list()
     assert "embeddinggemma-2-q4" in models_out
 
+    doc_out = tool_doctor(check_model=False)
+    assert "Python:" in doc_out
+    assert "FTS5: OK" in doc_out
+
     rm_out = tool_rm("user/prefs/editor")
     assert rm_out == "removed: user/prefs/editor (1)"
     assert tool_rm("user/prefs/editor") == "not found: user/prefs/editor"
@@ -102,6 +107,7 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                         "kmem_status",
                         "kmem_embed",
                         "kmem_model_list",
+                        "kmem_doctor",
                     }
 
                     # Verify parameter-level rules are embedded in JSON schema
@@ -173,6 +179,9 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
 
                     status_res = await session.call_tool("kmem_status", {})
                     assert "nodes: 2" in status_res.content[0].text
+
+                    doc_res = await session.call_tool("kmem_doctor", {"check_model": False})
+                    assert "FTS5: OK" in doc_res.content[0].text
 
                     # Recursive delete subtree in 1 call
                     rm_res = await session.call_tool(

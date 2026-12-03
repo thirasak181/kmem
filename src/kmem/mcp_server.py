@@ -193,6 +193,25 @@ def tool_model_list() -> str:
         return f"error: {exc}"
 
 
+def tool_doctor(check_model: bool = False) -> str:
+    """Run read-only environment, SQLite FTS5, ONNX runtime, and optional model inference diagnostics."""
+    try:
+        from kmem.doctor import run_doctor
+
+        cfg = load_config(default_config_path())
+        _ok, report = run_doctor(cfg, check_model=check_model)
+        return report
+    except (
+        ValidationError,
+        SecurityError,
+        FileNotFoundError,
+        ValueError,
+        RuntimeError,
+        OSError,
+    ) as exc:
+        return f"error: {exc}"
+
+
 def create_mcp_server():
     try:
         from mcp.server.fastmcp import FastMCP
@@ -397,6 +416,16 @@ def create_mcp_server():
     def kmem_model_list() -> str:
         """List configured local ONNX embedding models, active selection, and installation status."""
         return tool_model_list()
+
+    @mcp.tool(name="kmem_doctor")
+    def kmem_doctor(
+        check_model: Annotated[
+            bool,
+            Field(description="Set true to also run a 1-shot smoke inference with active_model."),
+        ] = False,
+    ) -> str:
+        """Run read-only environment diagnostics (Python, SQLite FTS5, ONNX runtime, models, and schema)."""
+        return tool_doctor(check_model=check_model)
 
     mcp.prompt(name="kmem_guide")(lambda: instructions)
     return mcp
