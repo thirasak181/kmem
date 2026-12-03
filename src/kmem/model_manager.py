@@ -32,8 +32,7 @@ HF_ONNX_PRESETS: dict[str, dict[str, object]] = {
     },
     "e5-small-onnx": {
         "repo": "intfloat/multilingual-e5-small",
-        "onnx_file": "onnx/model_quantized.onnx",
-        "external_data_file": "onnx/model_quantized.onnx_data",
+        "onnx_file": "onnx/model.onnx",
         "tokenizer_file": "onnx/tokenizer.json",
         "dim": 384,
         "query_prefix": "query: ",

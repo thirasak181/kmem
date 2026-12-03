@@ -100,9 +100,12 @@ def test_list_models_status_marks_missing_external_weights_as_not_installed(
     assert incomplete["installed"] is False
 
 
-def test_default_e5_model_uses_repository_tokenizer_path(tmp_path: Path) -> None:
+def test_default_e5_model_uses_repository_onnx_files(tmp_path: Path) -> None:
     cfg = KmemConfig(db_path=tmp_path / "k.db")
+    spec = cfg.models["e5-small-onnx"]
+    assert spec.onnx_file == "onnx/model.onnx"
     assert cfg.models["e5-small-onnx"].tokenizer_file == "onnx/tokenizer.json"
+    assert spec.external_data_file is None
 
 
 def test_pull_hf_onnx_model_with_mock_downloader_and_404_onnx_error(
@@ -164,8 +167,7 @@ def test_pull_e5_preset_uses_repository_onnx_tokenizer_path(
     cfg = KmemConfig(db_path=tmp_path / "k.db")
     available_files = {
         "onnx/tokenizer.json": b"{}",
-        "onnx/model_quantized.onnx": b"onnx",
-        "onnx/model_quantized.onnx_data": b"weights",
+        "onnx/model.onnx": b"onnx",
     }
 
     def fake_downloader(url: str, dest: Path) -> bool:
@@ -184,36 +186,10 @@ def test_pull_e5_preset_uses_repository_onnx_tokenizer_path(
     )
 
     assert spec.tokenizer_file == "onnx/tokenizer.json"
+    assert spec.onnx_file == "onnx/model.onnx"
     assert (Path(spec.model_dir) / spec.tokenizer_file).is_file()
     assert (Path(spec.model_dir) / spec.onnx_file).is_file()
-    assert spec.external_data_file == "onnx/model_quantized.onnx_data"
-    assert (Path(spec.model_dir) / spec.external_data_file).is_file()
-
-
-def test_pull_e5_preset_fails_if_external_weights_are_missing(
-    tmp_path: Path,
-) -> None:
-    cfg = KmemConfig(db_path=tmp_path / "k.db")
-    available_files = {
-        "onnx/tokenizer.json": b"{}",
-        "onnx/model_quantized.onnx": b"onnx",
-    }
-
-    def fake_downloader(url: str, dest: Path) -> bool:
-        rel_path = url.split("/resolve/main/", 1)[1]
-        if rel_path not in available_files:
-            return False
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(available_files[rel_path])
-        return True
-
-    with pytest.raises(ValidationError, match="external weights"):
-        pull_hf_onnx_model(
-            "e5-small-onnx",
-            cfg,
-            models_dir=tmp_path / "models",
-            downloader=fake_downloader,
-        )
+    assert spec.external_data_file is None
 
 
 def test_cli_model_list(

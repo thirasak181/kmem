@@ -92,11 +92,11 @@ kmem model pull embeddinggemma-2-q4 --activate
 # Or pull any ONNX repo by Hugging Face URL (or owner/repo)
 kmem model pull https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX --activate
 
-# For a non-preset repo, provide custom ONNX, tokenizer, or sidecar paths if needed:
-kmem model pull intfloat/multilingual-e5-small --onnx-file onnx/model_quantized.onnx --tokenizer-file onnx/tokenizer.json --external-data-file onnx/model_quantized.onnx_data --activate
+# Pull the E5 preset (470 MB ONNX file plus tokenizer):
+kmem model pull e5-small-onnx --activate
 ```
 
-The E5 preset also selects its repository's nested tokenizer at `onnx/tokenizer.json`. For other repositories with a non-root tokenizer, pass `--tokenizer-file <relative/path/to/tokenizer.json>`. ONNX models that use external weight data need the matching file; the built-in presets require their repository sidecar. For custom repositories, kmem checks `<onnx-file>_data` by default, or you can specify another path with `--external-data-file <relative/path>`.
+The E5 preset selects its repository's nested tokenizer at `onnx/tokenizer.json`. The built-in EmbeddingGemma presets also download their external weights sidecars; E5 uses the repository's self-contained `onnx/model.onnx` and does not have a sidecar. For other repositories with a non-root tokenizer, pass `--tokenizer-file <relative/path/to/tokenizer.json>`. For custom repositories, kmem checks `<onnx-file>_data` by default, or you can specify another path with `--external-data-file <relative/path>` when the ONNX graph references external data.
 
 **Option B — Use existing local ONNX models already on disk:**
 ```bash

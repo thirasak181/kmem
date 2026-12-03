@@ -79,6 +79,24 @@ def test_legacy_config_infers_default_model_external_weights(tmp_path: Path) -> 
     assert cfg.models["e5-small-onnx"].tokenizer_file == "onnx/tokenizer.json"
 
 
+def test_legacy_e5_config_uses_existing_repository_onnx_file(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "legacy-e5.toml"
+    model_dir = tmp_path / "models" / "e5-small-onnx"
+    cfg_file.write_text(
+        '[models."e5-small-onnx"]\n'
+        f'model_dir = "{model_dir}"\n'
+        'onnx_file = "onnx/model_quantized.onnx"\n'
+        'external_data_file = "onnx/model_quantized.onnx_data"\n'
+        'tokenizer_file = "onnx/tokenizer.json"\n',
+        encoding="utf-8",
+    )
+
+    spec = load_config(config_path=cfg_file).models["e5-small-onnx"]
+
+    assert spec.onnx_file == "onnx/model.onnx"
+    assert spec.external_data_file is None
+
+
 def test_ensure_secure_dir_and_file(tmp_path: Path) -> None:
     d = tmp_path / "d"
     f = d / "secret.db"

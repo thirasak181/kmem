@@ -95,8 +95,7 @@ def default_models(models_dir: Path | None = None) -> dict[str, ModelSpec]:
             model_id="e5-small-onnx",
             backend="onnx_local",
             model_dir=str(base / "e5-small-onnx"),
-            onnx_file="onnx/model_quantized.onnx",
-            external_data_file="onnx/model_quantized.onnx_data",
+            onnx_file="onnx/model.onnx",
             tokenizer_file="onnx/tokenizer.json",
             dim=384,
             max_length=512,
@@ -196,6 +195,15 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
                 external_data_file = default_spec.external_data_file
             else:
                 external_data_file = None
+            if (
+                model_id == "e5-small-onnx"
+                and default_spec is not None
+                and onnx_file == "onnx/model_quantized.onnx"
+                and external_data_file
+                in {None, "onnx/model_quantized.onnx_data"}
+            ):
+                onnx_file = default_spec.onnx_file
+                external_data_file = default_spec.external_data_file
             cfg.models[model_id] = ModelSpec(
                 model_id=model_id,
                 backend=m.get("backend", "onnx_local"),
