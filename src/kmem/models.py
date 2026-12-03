@@ -16,6 +16,7 @@ class ModelSpec:
     backend: Literal["onnx_local"] = "onnx_local"
     model_dir: str = ""
     onnx_file: str = "onnx/model_q4.onnx"
+    external_data_file: str | None = None
     tokenizer_file: str = "tokenizer.json"
     dim: int = 768
     max_length: int = 512

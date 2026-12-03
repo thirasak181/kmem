@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import struct
 from collections.abc import Callable
 
@@ -8,6 +9,8 @@ from kmem.embedder import Embedder, create_embedder
 from kmem.models import KnowledgeNode, ModelSpec, NodeKind, SearchHit, SearchMode
 from kmem.security import ValidationError, check_no_secrets, validate_local_file_path
 from kmem.storage import KnowledgeStore
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _unpack_f32(raw: bytes) -> list[float]:
@@ -80,9 +83,13 @@ class KnowledgeService:
                 content_hash=node.content_hash,
                 vector_bytes=vec_bytes,
             )
-        except (FileNotFoundError, RuntimeError, ValueError):
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
             # Keep node safely stored in FTS5 as pending if weights/deps are unavailable.
-            pass
+            _LOGGER.warning(
+                "vector embedding deferred for %s; node remains saved in FTS5 and pending: %s",
+                node.path,
+                exc,
+            )
 
     def _validate_and_persist(
         self,

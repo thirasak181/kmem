@@ -20,11 +20,7 @@ jobs:
       - name: Install core package and pytest
         run: pip install -e ".[dev]"
       - name: Run core-only tests (no vector/mcp extras)
-        run: |
-          pytest -v \
-            --ignore=tests/test_mcp_server.py \
-            -m "not local_model" \
-            -k "not hybrid_rrf"
+        run: pytest -v --ignore=tests/test_mcp_server.py -m "not local_model"
       - name: Verify friendly error when vector extra is missing
         if: runner.os != 'Windows'
         run: |

@@ -55,6 +55,28 @@ def test_save_and_reload_config_permissions(tmp_path: Path) -> None:
     reloaded = load_config(config_path=cfg_file)
     assert reloaded.vector_enabled is True
     assert reloaded.active_model == "embeddinggemma-300m-q4"
+    assert (
+        reloaded.models["embeddinggemma-2-q4"].external_data_file
+        == "onnx/model_q4.onnx_data"
+    )
+
+
+def test_legacy_config_infers_default_model_external_weights(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "legacy.toml"
+    model_dir = tmp_path / "models" / "embeddinggemma-2-q4"
+    cfg_file.write_text(
+        f'[models."embeddinggemma-2-q4"]\nmodel_dir = "{model_dir}"\n'
+        'onnx_file = "onnx/model_q4.onnx"\n',
+        encoding="utf-8",
+    )
+
+    cfg = load_config(config_path=cfg_file)
+
+    assert (
+        cfg.models["embeddinggemma-2-q4"].external_data_file
+        == "onnx/model_q4.onnx_data"
+    )
+    assert cfg.models["e5-small-onnx"].tokenizer_file == "onnx/tokenizer.json"
 
 
 def test_ensure_secure_dir_and_file(tmp_path: Path) -> None:

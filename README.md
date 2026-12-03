@@ -27,7 +27,7 @@ It stores **general knowledge across any domain** (`user/`, `projects/`, `financ
 | **Core Python Deps** | **None** (100% Python standard library) | Core CLI & FTS5 mode |
 | **`[vector]` Extra** | `onnxruntime >= 1.19`, `tokenizers >= 0.20`, `numpy >= 1.26` | Local ONNX embeddings & Hybrid RRF search (`kmem embed`) |
 | **`[mcp]` Extra** | `mcp >= 1.2` | Optional `kmem-mcp` stdio MCP server |
-| **Local Model Weights** | ONNX embedding model + `tokenizer.json` on disk (e.g. `embeddinggemma-2-q4`, `embeddinggemma-300m-q4`, or `e5-small-onnx`) | `[vector]` mode only |
+| **Local Model Weights** | ONNX embedding model + `tokenizer.json` and any required external weights file (e.g. `embeddinggemma-2-q4`, `embeddinggemma-300m-q4`, or `e5-small-onnx`) | `[vector]` mode only |
 
 ---
 
@@ -51,13 +51,21 @@ uv venv --python 3.12 --seed
 .venv/bin/pip install -e ".[vector,mcp,dev]"
 ```
 
+On Windows PowerShell, use:
+```powershell
+uv venv --python 3.12 --seed
+.venv\Scripts\python -m pip install -e ".[vector,mcp,dev]"
+```
+
 ### 2. Install Local ONNX Embedding Models (Optional — only for Vector Search)
 
 `kmem` works immediately in **FTS5 mode** without any model files. To enable Vector / Hybrid search:
 
-> **Important (ONNX Requirement):** `kmem` runs locally on **ONNX Runtime (`onnxruntime`)**. Any embedding model you use **MUST be in ONNX format** (containing an `.onnx` model file and `tokenizer.json` — PyTorch `.safetensors`/`.pt` and GGUF weights are not supported). Model weights are never committed to Git.
+> **Important (ONNX Requirement):** `kmem` runs locally on **ONNX Runtime (`onnxruntime`)**. Any embedding model you use **MUST be in ONNX format** (containing an `.onnx` model file, `tokenizer.json`, and any external weights referenced by the ONNX graph — PyTorch `.safetensors`/`.pt` and GGUF weights are not supported). Model weights are never committed to Git.
 
 Models are stored in a dedicated OS-standard `models/` folder (e.g. `~/.local/share/kmem/models/` on Linux, `~/Library/Application Support/kmem/models/` on macOS, `%LOCALAPPDATA%\kmem\models\` on Windows).
+
+ONNX model files are portable data, but `onnxruntime` is an OS/CPU-architecture-specific Python package that must be installed separately on each device. kmem uses its CPU execution provider; models requiring unsupported operators may not run on every runtime/device. `kmem model list` reports a preset as missing unless its ONNX file, tokenizer, and required external weights are all present.
 
 **Option A — Pull directly from Hugging Face (`kmem model pull`):**
 ```bash
@@ -70,9 +78,11 @@ kmem model pull embeddinggemma-2-q4 --activate
 # Or pull any ONNX repo by Hugging Face URL (or owner/repo)
 kmem model pull https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX --activate
 
-# If the .onnx file inside the repo has a custom relative path:
-kmem model pull intfloat/multilingual-e5-small --onnx-file onnx/model_quantized.onnx --activate
+# For a non-preset repo, provide custom ONNX, tokenizer, or sidecar paths if needed:
+kmem model pull intfloat/multilingual-e5-small --onnx-file onnx/model_quantized.onnx --tokenizer-file onnx/tokenizer.json --external-data-file onnx/model_quantized.onnx_data --activate
 ```
+
+The E5 preset also selects its repository's nested tokenizer at `onnx/tokenizer.json`. For other repositories with a non-root tokenizer, pass `--tokenizer-file <relative/path/to/tokenizer.json>`. ONNX models that use external weight data need the matching file; the built-in presets require their repository sidecar. For custom repositories, kmem checks `<onnx-file>_data` by default, or you can specify another path with `--external-data-file <relative/path>`.
 
 **Option B — Use existing local ONNX models already on disk:**
 ```bash
@@ -92,6 +102,8 @@ kmem init --model-dir /path/to/embeddinggemma-2-q4
 | **Windows** | `%APPDATA%\kmem\` | `%LOCALAPPDATA%\kmem\` |
 
 Override at any time via `KMEM_CONFIG_PATH`, `KMEM_DB_PATH`, and `KMEM_MODELS_DIR`.
+
+Config/database/model locations are local to each installation. For another device, install `kmem[vector]`, pull the model there with `kmem model pull <preset> --activate`, and copy/import only the SQLite database if you want to migrate inline notes. Existing absolute file/image references only work if those files are also present at the same path on the destination device.
 
 ---
 

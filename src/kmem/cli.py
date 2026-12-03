@@ -135,6 +135,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mpull.add_argument("source", help="Preset name, <owner>/<repo>, or https://huggingface.co/<owner>/<repo>")
     p_mpull.add_argument("--name", default=None, help="Local model_id name in config")
     p_mpull.add_argument("--onnx-file", default=None, help="Relative path to .onnx inside repo (default: onnx/model_q4.onnx)")
+    p_mpull.add_argument("--tokenizer-file", default=None, help="Relative path to tokenizer.json inside repo (default: tokenizer.json)")
+    p_mpull.add_argument("--external-data-file", default=None, help="Relative path to ONNX external weights data file when required")
     p_mpull.add_argument("--models-dir", default=None, help="Override base models directory")
     p_mpull.add_argument("--activate", action="store_true", help="Set as active_model after downloading")
 
@@ -192,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
                     cfg=cfg,
                     name=args.name,
                     onnx_file=args.onnx_file,
+                    tokenizer_file=args.tokenizer_file,
+                    external_data_file=args.external_data_file,
                     models_dir=Path(args.models_dir).expanduser() if args.models_dir else None,
                     activate=args.activate,
                 )

@@ -15,6 +15,11 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _path_prefix_pattern(path: str) -> str:
+    escaped = path.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"{escaped}/%"
+
+
 def compute_content_hash(
     summary: str,
     content: str | None,
@@ -231,12 +236,12 @@ class KnowledgeStore:
         with self._conn:
             if recursive:
                 cur = self._conn.execute(
-                    "DELETE FROM nodes WHERE path = ? OR path LIKE ?",
-                    (norm_path, f"{norm_path}/%"),
+                    "DELETE FROM nodes WHERE path = ? OR path LIKE ? ESCAPE '!'",
+                    (norm_path, _path_prefix_pattern(norm_path)),
                 )
                 self._conn.execute(
-                    "DELETE FROM nodes_fts WHERE path = ? OR path LIKE ?",
-                    (norm_path, f"{norm_path}/%"),
+                    "DELETE FROM nodes_fts WHERE path = ? OR path LIKE ? ESCAPE '!'",
+                    (norm_path, _path_prefix_pattern(norm_path)),
                 )
             else:
                 cur = self._conn.execute("DELETE FROM nodes WHERE path = ?", (norm_path,))
@@ -251,8 +256,8 @@ class KnowledgeStore:
         if clean:
             clean = validate_virtual_path(clean, max_depth=self.max_depth)
             rows = self._conn.execute(
-                "SELECT path, kind, summary FROM nodes WHERE path = ? OR path LIKE ? ORDER BY path",
-                (clean, f"{clean}/%"),
+                "SELECT path, kind, summary FROM nodes WHERE path = ? OR path LIKE ? ESCAPE '!' ORDER BY path",
+                (clean, _path_prefix_pattern(clean)),
             ).fetchall()
             prefix_depth = len(clean.split("/"))
         else:
@@ -335,8 +340,8 @@ class KnowledgeStore:
         scope_sql = ""
         if scope:
             norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
-            scope_sql = " AND (n.path = ? OR n.path LIKE ?)"
-            params.extend([norm_scope, f"{norm_scope}/%"])
+            scope_sql = " AND (n.path = ? OR n.path LIKE ? ESCAPE '!')"
+            params.extend([norm_scope, _path_prefix_pattern(norm_scope)])
 
         params.append(max(1, limit))
 
@@ -381,8 +386,8 @@ class KnowledgeStore:
         scope_sql = ""
         if scope:
             norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
-            scope_sql = " AND (n.path = ? OR n.path LIKE ?)"
-            params.extend([norm_scope, f"{norm_scope}/%"])
+            scope_sql = " AND (n.path = ? OR n.path LIKE ? ESCAPE '!')"
+            params.extend([norm_scope, _path_prefix_pattern(norm_scope)])
         params.append(max(1, limit))
 
         rows = self._conn.execute(
@@ -429,8 +434,8 @@ class KnowledgeStore:
         scope_sql = ""
         if scope:
             norm_scope = validate_virtual_path(scope, max_depth=self.max_depth)
-            scope_sql = " AND (n.path = ? OR n.path LIKE ?)"
-            params.extend([norm_scope, f"{norm_scope}/%"])
+            scope_sql = " AND (n.path = ? OR n.path LIKE ? ESCAPE '!')"
+            params.extend([norm_scope, _path_prefix_pattern(norm_scope)])
 
         rows = self._conn.execute(
             f"""

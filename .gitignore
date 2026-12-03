@@ -11,6 +11,7 @@ build/
 .DS_Store
 uv.lock
 AUDIT_REPORT.md
+docs/system-audit.md
 docs/superpowers/
 models/
 *.onnx

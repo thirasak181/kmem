@@ -57,6 +57,7 @@ def default_models(models_dir: Path | None = None) -> dict[str, ModelSpec]:
             backend="onnx_local",
             model_dir=str(base / "embeddinggemma-2-q4"),
             onnx_file="onnx/model_q4.onnx",
+            external_data_file="onnx/model_q4.onnx_data",
             tokenizer_file="tokenizer.json",
             dim=768,
             max_length=512,
@@ -68,6 +69,7 @@ def default_models(models_dir: Path | None = None) -> dict[str, ModelSpec]:
             backend="onnx_local",
             model_dir=str(base / "embeddinggemma-300m-q4"),
             onnx_file="onnx/model_q4.onnx",
+            external_data_file="onnx/model_q4.onnx_data",
             tokenizer_file="tokenizer.json",
             dim=768,
             max_length=512,
@@ -79,7 +81,8 @@ def default_models(models_dir: Path | None = None) -> dict[str, ModelSpec]:
             backend="onnx_local",
             model_dir=str(base / "e5-small-onnx"),
             onnx_file="onnx/model_quantized.onnx",
-            tokenizer_file="tokenizer.json",
+            external_data_file="onnx/model_quantized.onnx_data",
+            tokenizer_file="onnx/tokenizer.json",
             dim=384,
             max_length=512,
             query_prefix="query: ",
@@ -153,12 +156,32 @@ def load_config(config_path: Path | None = None) -> KmemConfig:
 
         models_raw = data.get("models", {})
         for model_id, m in models_raw.items():
+            default_spec = cfg.models.get(model_id)
+            onnx_file = str(
+                m.get(
+                    "onnx_file",
+                    default_spec.onnx_file if default_spec else "onnx/model_q4.onnx",
+                )
+            )
+            tokenizer_file = str(
+                m.get(
+                    "tokenizer_file",
+                    default_spec.tokenizer_file if default_spec else "tokenizer.json",
+                )
+            )
+            if "external_data_file" in m:
+                external_data_file = str(m["external_data_file"]) or None
+            elif default_spec and onnx_file == default_spec.onnx_file:
+                external_data_file = default_spec.external_data_file
+            else:
+                external_data_file = None
             cfg.models[model_id] = ModelSpec(
                 model_id=model_id,
                 backend=m.get("backend", "onnx_local"),
                 model_dir=str(m.get("model_dir", "")),
-                onnx_file=str(m.get("onnx_file", "onnx/model_q4.onnx")),
-                tokenizer_file=str(m.get("tokenizer_file", "tokenizer.json")),
+                onnx_file=onnx_file,
+                external_data_file=external_data_file,
+                tokenizer_file=tokenizer_file,
                 dim=int(m.get("dim", 768)),
                 max_length=int(m.get("max_length", 512)),
                 query_prefix=str(m.get("query_prefix", "")),
@@ -212,6 +235,10 @@ def save_config(cfg: KmemConfig, config_path: Path | None = None) -> Path:
                 f"passage_prefix = {_toml_str(spec.passage_prefix)}",
             ]
         )
+        if spec.external_data_file is not None:
+            lines.append(
+                f"external_data_file = {_toml_str(spec.external_data_file)}"
+            )
 
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     ensure_secure_file(path)

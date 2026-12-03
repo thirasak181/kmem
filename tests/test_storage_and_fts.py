@@ -235,3 +235,48 @@ def test_list_children_auto_collapse_depth_and_recursive_delete(tmp_path: Path) 
     assert store.list_children("projects") == []
     assert store.get("user/prefs/style") is not None
     store.close()
+
+
+def test_underscores_are_literal_in_subtree_queries(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    target = store.put("projects/my_app/one", "inline", "Entry", content="shared needle")
+    neighbor = store.put("projects/myxapp/one", "inline", "Entry", content="shared needle")
+
+    children = store.list_children("projects/my_app")
+    assert len(children) == 1
+    assert children[0]["name"] == "one"
+    assert children[0]["count"] == 1
+
+    assert [
+        hit.path for hit in store.fts_search("needle", scope="projects/my_app")
+    ] == ["projects/my_app/one"]
+    assert [
+        node.path
+        for node in store.get_pending_for_model(
+            "embeddinggemma-2-q4", scope="projects/my_app"
+        )
+    ] == ["projects/my_app/one"]
+    store.upsert_vector(
+        target.path, "embeddinggemma-2-q4", 4, target.content_hash, b"\x00" * 16
+    )
+    store.upsert_vector(
+        neighbor.path,
+        "embeddinggemma-2-q4",
+        4,
+        neighbor.content_hash,
+        b"\x00" * 16,
+    )
+    assert [
+        node.path
+        for node, _vector in store.get_vectors_for_model(
+            "embeddinggemma-2-q4", scope="projects/my_app"
+        )
+    ] == ["projects/my_app/one"]
+
+    assert store.delete("projects/my_app", recursive=True) == 1
+    assert store.get("projects/my_app/one") is None
+    assert store.get("projects/myxapp/one") is not None
+    assert [
+        hit.path for hit in store.fts_search("needle", scope="projects/myxapp")
+    ] == ["projects/myxapp/one"]
+    store.close()

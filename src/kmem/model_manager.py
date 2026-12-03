@@ -17,6 +17,7 @@ HF_ONNX_PRESETS: dict[str, dict[str, object]] = {
     "embeddinggemma-2-q4": {
         "repo": "onnx-community/embeddinggemma-2-ONNX",
         "onnx_file": "onnx/model_q4.onnx",
+        "external_data_file": "onnx/model_q4.onnx_data",
         "dim": 768,
         "query_prefix": "task: search result | query: ",
         "passage_prefix": "title: none | text: ",
@@ -24,6 +25,7 @@ HF_ONNX_PRESETS: dict[str, dict[str, object]] = {
     "embeddinggemma-300m-q4": {
         "repo": "onnx-community/embeddinggemma-300m-ONNX",
         "onnx_file": "onnx/model_q4.onnx",
+        "external_data_file": "onnx/model_q4.onnx_data",
         "dim": 768,
         "query_prefix": "task: search result | query: ",
         "passage_prefix": "title: none | text: ",
@@ -31,6 +33,8 @@ HF_ONNX_PRESETS: dict[str, dict[str, object]] = {
     "e5-small-onnx": {
         "repo": "intfloat/multilingual-e5-small",
         "onnx_file": "onnx/model_quantized.onnx",
+        "external_data_file": "onnx/model_quantized.onnx_data",
+        "tokenizer_file": "onnx/tokenizer.json",
         "dim": 384,
         "query_prefix": "query: ",
         "passage_prefix": "passage: ",
@@ -91,11 +95,14 @@ def _validate_model_id(model_id: str) -> str:
 
 
 def _validate_rel_file(rel: str) -> str:
-    clean = rel.strip().lstrip("/")
+    clean = rel.strip()
     if not clean or "\x00" in clean:
         raise ValidationError("Relative model file path must not be empty.")
+    if clean.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", clean):
+        raise ValidationError(f"Model file path must be relative: '{rel}'.")
+    clean = clean.replace("\\", "/")
     parts = clean.split("/")
-    if any(p in {"", ".", ".."} for p in parts):
+    if any(p in {"", ".", ".."} or ":" in p for p in parts):
         raise ValidationError(f"Unsafe relative path: '{rel}'.")
     return "/".join(parts)
 
@@ -106,15 +113,20 @@ def list_models_status(cfg: KmemConfig) -> list[dict[str, object]]:
     for model_id, spec in cfg.models.items():
         base = Path(spec.model_dir).expanduser()
         onnx_ok = (base / spec.onnx_file).is_file()
+        data_ok = (
+            spec.external_data_file is None
+            or (base / spec.external_data_file).is_file()
+        )
         tok_ok = (base / spec.tokenizer_file).is_file()
         items.append(
             {
                 "model_id": model_id,
                 "active": model_id == cfg.active_model,
-                "installed": onnx_ok and tok_ok,
+                "installed": onnx_ok and data_ok and tok_ok,
                 "dim": spec.dim,
                 "model_dir": str(base),
                 "onnx_file": spec.onnx_file,
+                "external_data_file": spec.external_data_file,
             }
         )
     return items
@@ -154,6 +166,8 @@ def pull_hf_onnx_model(
     models_dir: Path | None = None,
     activate: bool = False,
     downloader: Callable[[str, Path], bool] | None = None,
+    tokenizer_file: str | None = None,
+    external_data_file: str | None = None,
 ) -> ModelSpec:
     """Download an ONNX embedding model + tokenizer from Hugging Face into the local models directory."""
     default_name, repo, preset = parse_hf_source(source)
@@ -163,28 +177,58 @@ def pull_hf_onnx_model(
         onnx_file
         or (str(preset["onnx_file"]) if preset else "onnx/model_q4.onnx")
     )
+    rel_tokenizer = _validate_rel_file(
+        tokenizer_file
+        or (str(preset["tokenizer_file"]) if preset and "tokenizer_file" in preset else "tokenizer.json")
+    )
+    preset_external_data = (
+        str(preset["external_data_file"])
+        if preset and "external_data_file" in preset
+        else None
+    )
+    rel_data = _validate_rel_file(
+        external_data_file
+        or preset_external_data
+        or f"{rel_onnx}_data"
+    )
+    require_external_data = external_data_file is not None or preset_external_data is not None
     base_dir = (models_dir if models_dir is not None else default_models_dir()).expanduser()
+    base_dir = base_dir.resolve()
     model_dir = base_dir / target_name
     ensure_secure_dir(model_dir)
+    resolved_model_dir = model_dir.resolve()
+    if not resolved_model_dir.is_relative_to(base_dir):
+        raise ValidationError("Model directory resolves outside the configured models directory.")
 
     dl = downloader or _urllib_download
     base_url = f"https://huggingface.co/{repo}/resolve/main"
 
-    tok_dest = model_dir / "tokenizer.json"
-    if not dl(f"{base_url}/tokenizer.json", tok_dest):
+    def destination(rel_path: str) -> Path:
+        dest = model_dir.joinpath(*rel_path.split("/"))
+        if not dest.resolve().is_relative_to(resolved_model_dir):
+            raise ValidationError("Model file path resolves outside the model directory.")
+        return dest
+
+    tok_dest = destination(rel_tokenizer)
+    if not dl(f"{base_url}/{rel_tokenizer}", tok_dest):
         raise ValidationError(
-            f"Required 'tokenizer.json' not found in '{repo}'."
+            f"Required '{rel_tokenizer}' not found in '{repo}'."
         )
 
-    onnx_dest = model_dir / rel_onnx
+    onnx_dest = destination(rel_onnx)
     if not dl(f"{base_url}/{rel_onnx}", onnx_dest):
         raise ValidationError(
             f"ONNX model file '{rel_onnx}' not found in '{repo}'. "
             "kmem requires ONNX-format models (use --onnx-file if the file path differs)."
         )
 
-    # Optional external weights data file and model config
-    dl(f"{base_url}/{rel_onnx}_data", model_dir / f"{rel_onnx}_data")
+    has_external_data = dl(
+        f"{base_url}/{rel_data}", destination(rel_data)
+    )
+    if require_external_data and not has_external_data:
+        raise ValidationError(
+            f"Required external weights file '{rel_data}' not found in '{repo}'."
+        )
     cfg_dest = model_dir / "config.json"
     has_cfg = dl(f"{base_url}/config.json", cfg_dest)
 
@@ -202,7 +246,8 @@ def pull_hf_onnx_model(
         backend="onnx_local",
         model_dir=str(model_dir),
         onnx_file=rel_onnx,
-        tokenizer_file="tokenizer.json",
+        external_data_file=rel_data if has_external_data else None,
+        tokenizer_file=rel_tokenizer,
         dim=dim,
         max_length=512,
         query_prefix=str(preset["query_prefix"]) if preset else "",

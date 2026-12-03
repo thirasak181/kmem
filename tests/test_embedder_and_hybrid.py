@@ -145,7 +145,9 @@ def test_knowledge_service_blocks_secrets_in_tags_and_file_path(tmp_path: Path) 
     store.close()
 
 
-def test_auto_embed_on_put_and_batch_get_search_many(tmp_path: Path) -> None:
+def test_auto_embed_on_put_and_batch_get_search_many(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     from kmem.config import KmemConfig
     from kmem.models import ModelSpec
     from kmem.search import KnowledgeService
@@ -176,8 +178,15 @@ def test_auto_embed_on_put_and_batch_get_search_many(tmp_path: Path) -> None:
     )
     store2 = KnowledgeStore(broken_cfg.db_path)
     svc2 = KnowledgeService(store2, broken_cfg)
-    svc2.put("user/note", "inline", "Still saved", content="FTS5 works even without ONNX")
+    with caplog.at_level("WARNING"):
+        svc2.put(
+            "user/note",
+            "inline",
+            "Still saved",
+            content="FTS5 works even without ONNX",
+        )
     assert svc2.status() == {"total": 1, "embedded": 0, "pending": 1, "stale": 0}
+    assert "vector embedding deferred" in caplog.text
     store2.close()
 
     # Batch get_many & multi-query search_many
