@@ -343,8 +343,6 @@ def test_long_note_chunking_and_vector_threshold(tmp_path: Path) -> None:
 
 
 def test_select_ort_providers_and_pooling_modes() -> None:
-    import numpy as np
-
     from kmem.embedder import _pool_embeddings, select_ort_providers
 
     # Requested cuda when only CPU is available -> graceful fallback to CPU
@@ -362,6 +360,7 @@ def test_select_ort_providers_and_pooling_modes() -> None:
         "CPUExecutionProvider"
     ]
 
+    np = pytest.importorskip("numpy")
     hidden = np.array(
         [
             [[1.0, 0.0], [3.0, 0.0], [99.0, 99.0]],

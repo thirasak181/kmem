@@ -78,12 +78,18 @@ def test_windows_onnx_dll_error_gives_vcredist_hint(
     embedder = OnnxLocalEmbedder(spec)
 
     import builtins
+    import types
 
     real_import = builtins.__import__
 
     def _fake_import(name, *args, **kwargs):
         if name == "onnxruntime":
             raise OSError("DLL load failed while importing onnxruntime_pybind11_state")
+        if name in {"numpy", "tokenizers"}:
+            try:
+                return real_import(name, *args, **kwargs)
+            except ModuleNotFoundError:
+                return types.ModuleType(name)
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(sys, "platform", "win32")

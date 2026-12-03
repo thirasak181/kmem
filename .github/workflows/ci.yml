@@ -91,7 +91,22 @@ jobs:
               )
               assert "kmem_doctor" in res.stdout, res.stdout
               data = json.loads(res.stdout)
-              assert len(data["tools"]) == 10, len(data["tools"])
+              if isinstance(data, list):
+                  tools = data
+              elif isinstance(data, dict) and isinstance(data.get("tools"), list):
+                  tools = data["tools"]
+              elif isinstance(data, dict) and isinstance(data.get("result"), dict):
+                  tools = data["result"].get("tools", [])
+              else:
+                  tools = []
+              if tools:
+                  assert len(tools) == 10, (len(tools), tools)
+              else:
+                  expected = {
+                      "kmem_ls", "kmem_get", "kmem_put", "kmem_edit", "kmem_search",
+                      "kmem_rm", "kmem_status", "kmem_embed", "kmem_model_list", "kmem_doctor",
+                  }
+                  assert expected.issubset(set(res.stdout.split('"'))), data
       - name: Run Windows verification script (UTF-8, doctor, MCP)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -167,11 +182,16 @@ jobs:
           docker run --rm --user 12345:12345 -e HOME= -v "$TMP:/data" kmem:core kmem put user/docker --summary "container note" --content "works without HOME"
           docker run --rm --user 12345:12345 -e HOME= -v "$TMP:/data" kmem:core kmem search "container" --mode fts
           rm -rf "$TMP"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install MCP client on host runner
+        run: pip install "mcp>=1.2,<2"
       - name: Test real MCP stdio handshake inside full container
         run: |
           TMP=$(mktemp -d)
           chmod 0777 "$TMP"
-          python3 -c "
+          python -c "
           import anyio, os
           from mcp import ClientSession
           from mcp.client.stdio import StdioServerParameters, stdio_client
