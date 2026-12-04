@@ -190,7 +190,9 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(
 
 def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
     import json
+    import queue
     import subprocess
+    import threading
 
     env = {
         **os.environ,
@@ -200,49 +202,81 @@ def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
         "KMEM_DB_PATH": str(tmp_path / "data" / "knowledge.db"),
         "KMEM_MODELS_DIR": str(tmp_path / "models"),
     }
-    requests = [
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "kmem-test", "version": "0.1"},
-            },
-        },
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "kmem_doctor", "arguments": {"check_model": False}},
-        },
-    ]
-    payload = "\n".join(json.dumps(req) for req in requests) + "\n"
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [sys.executable, "-u", "-m", "kmem.mcp_server"],
-        input=payload,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
-        timeout=20,
+        bufsize=1,
         env=env,
-        check=True,
     )
-    responses = {
-        msg["id"]: msg
-        for line in proc.stdout.splitlines()
-        if line.strip()
-        for msg in [json.loads(line)]
-        if "id" in msg
-    }
-    assert set(responses.keys()) == {1, 2, 3}
-    tool_names = {t["name"] for t in responses[2]["result"]["tools"]}
-    assert "kmem_doctor" in tool_names
-    assert len(tool_names) == 10
-    assert "FTS5: OK" in responses[3]["result"]["content"][0]["text"]
+    out_q: queue.Queue[dict] = queue.Queue()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if line.strip():
+                out_q.put(json.loads(line))
+
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
+
+    try:
+        assert proc.stdin is not None
+
+        def _send(msg: dict) -> None:
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+
+        def _recv_id(expected_id: int) -> dict:
+            while True:
+                msg = out_q.get(timeout=15)
+                if msg.get("id") == expected_id:
+                    return msg
+
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "kmem-test", "version": "0.1"},
+                },
+            }
+        )
+        init_msg = _recv_id(1)
+        assert "result" in init_msg
+
+        _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tools_msg = _recv_id(2)
+        tool_names = {t["name"] for t in tools_msg["result"]["tools"]}
+        assert "kmem_doctor" in tool_names
+        assert len(tool_names) == 10
+
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "kmem_doctor", "arguments": {"check_model": False}},
+            }
+        )
+        doc_msg = _recv_id(3)
+        assert "FTS5: OK" in doc_msg["result"]["content"][0]["text"]
+    finally:
+        if proc.stdin is not None and not proc.stdin.closed:
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert proc.returncode == 0, proc.stderr.read() if proc.stderr else ""
 
 
 @pytest.mark.skipif(

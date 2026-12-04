@@ -37,22 +37,28 @@ try {
 
     Write-Host "=== 5. Testing kmem-mcp stdio handshake ==="
     python -c "
-import json, os, subprocess, sys
+import json, os, queue, subprocess, sys, threading
 env = {**os.environ, 'PYTHONUNBUFFERED': '1', 'PYTHONUTF8': '1'}
-reqs = [
-    {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'win-verify', 'version': '0.1'}}},
-    {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
-    {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
-    {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'kmem_doctor', 'arguments': {'check_model': False}}},
-]
-payload = '\n'.join(json.dumps(r) for r in reqs) + '\n'
-res = subprocess.run([sys.executable, '-u', '-m', 'kmem.mcp_server'], input=payload, capture_output=True, text=True, encoding='utf-8', timeout=20, env=env)
-assert res.returncode == 0, res.stderr
-msgs = {m.get('id'): m for line in res.stdout.splitlines() if line.strip() for m in [json.loads(line)] if 'id' in m}
-tools = [t['name'] for t in msgs[2]['result']['tools']]
-assert len(tools) == 10 and 'kmem_doctor' in tools, tools
-assert 'FTS5: OK' in msgs[3]['result']['content'][0]['text'], msgs[3]
-print('MCP_WIN_OK:', len(tools))
+p = subprocess.Popen([sys.executable, '-u', '-m', 'kmem.mcp_server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1, env=env)
+q = queue.Queue()
+threading.Thread(target=lambda: [q.put(json.loads(l)) for l in p.stdout if l.strip()], daemon=True).start()
+def send(m): p.stdin.write(json.dumps(m) + '\n'); p.stdin.flush()
+def recv(i):
+    while True:
+        m = q.get(timeout=15)
+        if m.get('id') == i: return m
+try:
+    send({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'win-verify', 'version': '0.1'}}})
+    assert 'result' in recv(1)
+    send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+    send({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})
+    tools = [t['name'] for t in recv(2)['result']['tools']]
+    assert len(tools) == 10 and 'kmem_doctor' in tools, tools
+    send({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'kmem_doctor', 'arguments': {'check_model': False}}})
+    assert 'FTS5: OK' in recv(3)['result']['content'][0]['text']
+    print('MCP_WIN_OK:', len(tools))
+finally:
+    p.stdin.close(); p.wait(timeout=10)
 "
 
     if ($ModelsDir) {
