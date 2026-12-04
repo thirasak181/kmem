@@ -213,15 +213,28 @@ def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
         env=env,
     )
     out_q: queue.Queue[dict] = queue.Queue()
+    raw_stdout: list[str] = []
+    stderr_lines: list[str] = []
 
     def _reader() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
             if line.strip():
-                out_q.put(json.loads(line))
+                raw_stdout.append(line)
+                try:
+                    out_q.put(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+
+    def _stderr_reader() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_lines.append(line)
 
     reader_thread = threading.Thread(target=_reader, daemon=True)
     reader_thread.start()
+    stderr_thread = threading.Thread(target=_stderr_reader, daemon=True)
+    stderr_thread.start()
 
     try:
         assert proc.stdin is not None
@@ -232,7 +245,14 @@ def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
 
         def _recv_id(expected_id: int) -> dict:
             while True:
-                msg = out_q.get(timeout=15)
+                try:
+                    msg = out_q.get(timeout=15)
+                except queue.Empty as exc:
+                    stderr_thread.join(timeout=0.2)
+                    raise AssertionError(
+                        f"Timeout waiting for id={expected_id}; poll={proc.poll()}; "
+                        f"raw_stdout={raw_stdout!r}; stderr={''.join(stderr_lines)!r}"
+                    ) from exc
                 if msg.get("id") == expected_id:
                     return msg
 
@@ -263,10 +283,21 @@ def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
+                "params": {"name": "kmem_status", "arguments": {}},
+            }
+        )
+        status_msg = _recv_id(3)
+        assert "nodes: 0" in status_msg["result"]["content"][0]["text"]
+
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
                 "params": {"name": "kmem_doctor", "arguments": {"check_model": False}},
             }
         )
-        doc_msg = _recv_id(3)
+        doc_msg = _recv_id(4)
         assert "FTS5: OK" in doc_msg["result"]["content"][0]["text"]
     finally:
         if proc.stdin is not None and not proc.stdin.closed:
@@ -276,7 +307,8 @@ def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
-    assert proc.returncode == 0, proc.stderr.read() if proc.stderr else ""
+        stderr_thread.join(timeout=1)
+    assert proc.returncode == 0, "".join(stderr_lines)
 
 
 @pytest.mark.skipif(
