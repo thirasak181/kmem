@@ -4,15 +4,15 @@
 
 Prefer MCP tools (`kmem_ls`, `kmem_search`, `kmem_get`, `kmem_put`, `kmem_edit`, `kmem_rm`, `kmem_status`, `kmem_embed`, `kmem_model_list`, `kmem_doctor`) when available, or equivalent `kmem` CLI commands. Admin tasks (`export`/`import`, `model pull/test/detect`, `config set`, `mcp-config`) are CLI-only.
 
-## Retrieval (Progressive, Token-Efficient)
-1. Never load everything. Start with `kmem_ls("")` (or `depth=2`) or scoped `kmem_search(query, scope=...)`.
-2. Drill down only as needed: `kmem_ls` -> `kmem_search` -> `kmem_get(path)` for full content or `file_path` (supports path lists).
-3. Check `user/` first when personal preferences, rules, or environment matter.
+## Session Start & Retrieval (Progressive, Token-Efficient)
+1. **Understand the user first:** Start new sessions or tasks with `kmem_ls("", depth=2)` (never load everything) to map existing nodes, then fetch relevant `user/` and current project nodes in one batch call (`kmem_get([...])`) or narrow with scoped `kmem_search(query, scope=...)`.
+2. **Task-aware soft guidance (not rigid facts):** Treat `user/` entries (working styles, tastes, habits, constraints, personal interests) as **baseline guidance, not strict rules**. Analyze what kind of task you are handling—preferences often differ across different types of work—apply only what fits, and always prioritize current user instructions and actual workspace/git state over stale memory (refresh with `kmem_edit` when facts change).
+3. Drill down only as needed: `kmem_ls` -> `kmem_search` -> `kmem_get(path)` for full `content` or `file_path`.
 
-## What to Store (Selective — Use Judgment)
-Because this is a RAG, store **only durable, high-value knowledge**—never raw chat logs, noisy debug output, or duplicate copies of large files. Decide yourself what is worth keeping, where it belongs, and use `kmem_edit` to update/append existing paths instead of creating duplicates:
-- `user/...`: cross-project personal context — `user/profile`, `user/prefs/communication`, `user/prefs/coding`, `user/rules/<topic>`, `user/env/<topic>`.
-- `projects/<name>/...`: what the project is, key decisions/architecture, current progress/status, and non-obvious pitfalls (never nest under `user/`).
-- Other domains (`finance/`, `learning/`, `health/`, etc.): create new root domains as durable topics arise.
+## What to Store & How to Organize (Selective — Use Judgment)
+Store **only durable, high-value knowledge**—never raw chat logs, noisy debug output, duplicate file copies, or **any secrets (API keys, tokens, passwords, `.env` values)**. Check `kmem_ls("<prefix>")` before `kmem_put` and prefer `kmem_edit` to update or refine existing paths rather than creating duplicates. **You decide** what is worth keeping and how to structure paths as patterns emerge:
+- `user/...`: cross-project personal context, evolving styles/tastes, rules, environment, and interests; group or split sub-paths organically by theme or type of work rather than forcing fixed categories.
+- `projects/<name>/...`: project overview, key decisions/architecture, current progress/status, and non-obvious pitfalls (never nest under `user/`).
+- Other root domains: create new top-level domains whenever durable non-project topics arise.
 - Kinds: `inline` (`content`) for concise notes; `file_ref` (`file_path`) for existing local docs; `image_ref` (`file_path` + `summary`, no `content`) for images.
-- CPU-saving mode: never run `kmem_embed` automatically unless the user asks.
+- Diagnostics & CPU-saving: use `kmem_status` or `kmem_doctor(check_model=False)` to check search mode or runtime health when unsure; never run `kmem_embed` automatically unless the user asks.

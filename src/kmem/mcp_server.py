@@ -25,13 +25,13 @@ from kmem.security import SecurityError, ValidationError
 from kmem.storage import KnowledgeStore
 
 _FALLBACK_INSTRUCTIONS = """100% local, hierarchical general-knowledge RAG (kmem).
-- Never load everything at once. Start with kmem_ls() or scoped kmem_search(query, scope=...).
-- Pass a list to kmem_get(path=[...]) or kmem_search(query=[...]) to fetch multiple items in 1 call.
-- Put personal prefs/rules under user/...; work projects under projects/<name>/... (NOT under user/); other topics at root (finance/, learning/, health/). Max depth = 4, lowercase a-z0-9_-.
-- Keep summary <= 120 chars; put full details in content.
+- Understand the user first: start with kmem_ls("", depth=2) to map nodes, then batch-read relevant user/ context and current project nodes via kmem_get([...]).
+- Treat user/ entries as task-aware soft guidance, not rigid rules. Analyze the type of work you are doing, apply only what fits, and prioritize current user requests and real workspace/git state over stale memory (refresh with kmem_edit).
+- Check kmem_ls("<prefix>") before kmem_put and prefer kmem_edit to avoid duplicates. Decide how to name and split user/ paths organically by theme or work type rather than fixed buckets; keep projects under projects/<name>/... (NOT user/) and other durable topics at root (max depth 4, lowercase a-z0-9_-).
+- Keep summary <= 120 chars; put details in content. Never store secrets, API keys, tokens, passwords, or .env values.
 - Use kind='inline' for short notes, kind='file_ref' for existing files, kind='image_ref' for image paths + summary.
-- When vector_enabled=true, kmem_put auto-embeds automatically; never call kmem_embed unless requested.
-- Admin operations (export/import, model pull/test/detect, config set, mcp-config) are CLI-only (`kmem ...`); advise the user rather than attempting via MCP."""
+- Use kmem_status / kmem_doctor(check_model=False) when unsure of search mode/health. Never call kmem_embed unless requested.
+- Admin operations (export/import, model pull/test/detect, config set, mcp-config) are CLI-only (`kmem ...`)."""
 
 
 def _load_mcp_instructions() -> str:
@@ -241,7 +241,7 @@ def create_mcp_server():
             Field(description="Layers to expand (1-4). Use depth=2 to overview subtrees in one call."),
         ] = 1,
     ) -> str:
-        """Browse knowledge hierarchy by layer (auto-collapses single-child folders). Start here instead of guessing paths."""
+        """Browse knowledge hierarchy by layer. Start sessions with prefix='', depth=2 and read relevant user/ prefs as soft guidance first."""
         return tool_ls(prefix=prefix, depth=depth)
 
     @mcp.tool(name="kmem_get")
