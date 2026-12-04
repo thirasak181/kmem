@@ -36,7 +36,7 @@ from kmem.storage import KnowledgeStore
 
 _DEFAULT_INSTRUCTIONS = """# Local Knowledge Memory (`kmem`)
 
-You have access to a 100% local, hierarchical knowledge base via `kmem` (or `kmem_*` MCP tools).
+You have access to a local, hierarchical knowledge base via `kmem` (or `kmem_*` MCP tools).
 
 ## Retrieval Rules (Token-Efficient)
 1. Never load everything. Start with `kmem ls` or `kmem search "<query>"` scoped to a domain.
@@ -73,7 +73,7 @@ def _target_install_path(target: str) -> Path | None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kmem",
-        description="100% local, token-efficient, multi-layer general-knowledge RAG",
+        description="Local, token-efficient, multi-layer general-knowledge RAG",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

@@ -24,7 +24,7 @@ from kmem.search import KnowledgeService
 from kmem.security import SecurityError, ValidationError
 from kmem.storage import KnowledgeStore
 
-_FALLBACK_INSTRUCTIONS = """100% local, hierarchical general-knowledge RAG (kmem).
+_FALLBACK_INSTRUCTIONS = """Local, hierarchical general-knowledge RAG (kmem).
 - Understand the user first: start with kmem_ls("", depth=2) to map nodes, then batch-read relevant user/ context and current project nodes via kmem_get([...]).
 - Treat user/ entries as task-aware soft guidance, not rigid rules. Analyze the type of work you are doing, apply only what fits, and prioritize current user requests and real workspace/git state over stale memory (refresh with kmem_edit).
 - Check kmem_ls("<prefix>") before kmem_put and prefer kmem_edit to avoid duplicates. Decide how to name and split user/ paths organically by theme or work type rather than fixed buckets; keep projects under projects/<name>/... (NOT user/) and other durable topics at root (max depth 4, lowercase a-z0-9_-).

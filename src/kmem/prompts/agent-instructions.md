@@ -1,6 +1,6 @@
 # Local Knowledge Memory (`kmem`)
 
-`kmem` is a 100% local, multi-layer General-Knowledge RAG (SQLite FTS5 + optional local ONNX vectors). It stores cross-session long-term memory as a virtual path tree (max depth 4, lowercase `a-z0-9_-`) with compact pipe-delimited output.
+`kmem` is a local, multi-layer General-Knowledge RAG (SQLite FTS5 + optional local ONNX vectors). It stores cross-session long-term memory as a virtual path tree (max depth 4, lowercase `a-z0-9_-`) with compact pipe-delimited output.
 
 Prefer MCP tools (`kmem_ls`, `kmem_search`, `kmem_get`, `kmem_put`, `kmem_edit`, `kmem_rm`, `kmem_status`, `kmem_embed`, `kmem_model_list`, `kmem_doctor`) when available, or equivalent `kmem` CLI commands. Admin tasks (`export`/`import`, `model pull/test/detect`, `config set`, `mcp-config`) are CLI-only.
 
