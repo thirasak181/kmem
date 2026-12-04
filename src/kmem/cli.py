@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.resources
 import sys
 from pathlib import Path
 
@@ -22,6 +21,13 @@ from kmem.formatter import (
     format_search_hits,
     format_status,
 )
+from kmem.instructions import (
+    POINTER_SNIPPET,
+    install_pointer,
+    install_skill,
+    load_instructions_text,
+    load_skill_text,
+)
 from kmem.model_manager import (
     detect_local_models,
     list_models_status,
@@ -33,41 +39,6 @@ from kmem.models import ModelSpec, NodeKind, SearchMode
 from kmem.search import KnowledgeService
 from kmem.security import SecurityError, ValidationError
 from kmem.storage import KnowledgeStore
-
-_DEFAULT_INSTRUCTIONS = """# Local Knowledge Memory (`kmem`)
-
-You have access to a local, hierarchical knowledge base via `kmem` (or `kmem_*` MCP tools).
-
-## Retrieval Rules (Token-Efficient)
-1. Never load everything. Start with `kmem ls` or `kmem search "<query>"` scoped to a domain.
-2. Drill down progressively: `kmem ls <domain>` -> `kmem search` -> `kmem get <path>`.
-3. Check `user/` (`kmem ls user`) for user preferences, rules, and working style.
-
-## Storage Rules
-1. Use `user/...` for personal preferences/rules, `projects/<name>/...` for codebases, and create new roots (`finance/...`, `learning/...`) as needed (max depth 4, lowercase `a-z0-9_-`).
-2. Short notes -> `--content`; large existing files -> `--file`; images -> `--image` (never inline binary).
-3. Do not run `kmem embed` automatically unless asked (respect CPU-saving FTS5 mode).
-"""
-
-
-def _load_prompt_text() -> str:
-    try:
-        res = importlib.resources.files("kmem").joinpath("prompts/agent-instructions.md")
-        if res.is_file():
-            return res.read_text(encoding="utf-8")
-    except (FileNotFoundError, ModuleNotFoundError):
-        pass
-    return _DEFAULT_INSTRUCTIONS
-
-
-def _target_install_path(target: str) -> Path | None:
-    if target == "antigravity":
-        return Path.home() / ".gemini" / "config" / "rules" / "kmem.md"
-    if target == "claude":
-        return Path.home() / ".claude" / "CLAUDE.md"
-    if target == "cursor":
-        return Path.cwd() / ".cursor" / "rules" / "kmem.mdc"
-    return None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -156,8 +127,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cfg_set.add_argument("value")
 
     p_exp = sub.add_parser("export-prompt", help="Print or install client-agnostic agent instructions")
-    p_exp.add_argument("--target", choices=["antigravity", "claude", "cursor", "generic"], default="generic")
-    p_exp.add_argument("--install", action="store_true", help="Write prompt to target global/project rule file")
+    p_exp.add_argument(
+        "--target",
+        choices=["antigravity", "claude", "codex", "cursor", "project", "generic"],
+        default="generic",
+    )
+    p_exp.add_argument(
+        "--format",
+        choices=["instructions", "skill", "pointer"],
+        default="instructions",
+        help="Output/install format (default: instructions; --install with instructions installs both skill + pointer)",
+    )
+    p_exp.add_argument(
+        "--install",
+        action="store_true",
+        help="Install SKILL.md and/or pointer into target client paths",
+    )
 
     p_model = sub.add_parser("model", help="List, detect, or pull local ONNX embedding models")
     model_sub = p_model.add_subparsers(dest="model_action", required=True)
@@ -287,17 +272,25 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "export-prompt":
-            text = _load_prompt_text()
             if args.install:
-                dest = _target_install_path(args.target)
-                if dest is None:
-                    print(text)
-                    return 0
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(text, encoding="utf-8")
-                print(f"installed: {dest}")
+                if args.format == "skill":
+                    skill_dest = install_skill(args.target)
+                    print(f"installed skill: {skill_dest}")
+                elif args.format == "pointer":
+                    pointer_dest = install_pointer(args.target)
+                    print(f"updated pointer: {pointer_dest}")
+                else:
+                    skill_dest = install_skill(args.target)
+                    pointer_dest = install_pointer(args.target)
+                    print(f"installed skill: {skill_dest}")
+                    print(f"updated pointer: {pointer_dest}")
             else:
-                print(text)
+                if args.format == "skill":
+                    print(load_skill_text())
+                elif args.format == "pointer":
+                    print(POINTER_SNIPPET)
+                else:
+                    print(load_instructions_text())
             return 0
 
         if args.command == "mcp-config":

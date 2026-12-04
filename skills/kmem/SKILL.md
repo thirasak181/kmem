@@ -1,3 +1,9 @@
+---
+name: kmem
+description: >-
+  Use for cross-session long-term memory and personal/project knowledge (SQLite FTS5 + optional local ONNX vectors). Activate at the start of new tasks to understand user/project context first via kmem_ls/kmem_get, when storing or updating durable knowledge, or when running kmem CLI admin commands (export/import, model pull/test/detect, config set, mcp-config).
+---
+
 # Local Knowledge Memory (`kmem`)
 
 `kmem` is a local, multi-layer General-Knowledge RAG (SQLite FTS5 + optional local ONNX vectors). It stores cross-session long-term memory as a virtual path tree (max depth 4, lowercase `a-z0-9_-`) with compact pipe-delimited output.

@@ -239,21 +239,46 @@ kmem import portable.tar.gz --files-dir ~/.local/share/kmem/imported_files
 
 ## Agent Integration (Client-Agnostic)
 
-### Option 1: CLI + Global/Project Rules *(Lowest Token Overhead)*
-Export the ~20-line instruction prompt for your AI tool:
+### For AI Agents: Installing `kmem`
+
+Many MCP clients lazy-load or defer tool schemas and drop `InitializeResult.instructions` from the initial system prompt. Because of that, **registering `kmem-mcp` alone is not enough**: future sessions will not know to check `user/` context first or that `kmem` also provides a CLI for admin commands.
+
+If you are an AI agent installing `kmem` for a user, complete **all three steps**:
+
+1. **Install `kmem` & register `kmem-mcp`** in the client's MCP config using `kmem mcp-config --client <client> --mode binary` (or `uvx` / `docker`).
+2. **Install the `kmem` skill (`skills/kmem/SKILL.md`)** into the client's standard skills directory (e.g. `~/.gemini/config/skills/kmem/SKILL.md` for Antigravity, `~/.claude/skills/kmem/SKILL.md` for Claude Code, `~/.codex/skills/kmem/SKILL.md` for Codex, `.cursor/skills/kmem/SKILL.md` for Cursor, or `.agents/skills/kmem/SKILL.md` for project scope).
+3. **Add a short pointer (do NOT copy the full manual)** to the client's auto-loaded instruction file (`~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or `AGENTS.md`) so every session activates the `kmem` skill at task start:
+
+   ```markdown
+   <!-- kmem:start -->
+   - **Long-term memory (`kmem`):** Activate the `kmem` skill at the start of new tasks to understand user/project context first (`kmem_ls("", depth=2)`), and follow it for storing durable knowledge or running `kmem` CLI admin commands.
+   <!-- kmem:end -->
+   ```
+
+You can perform steps 2 and 3 automatically with a single command (`kmem export-prompt --target <client> --install`).
+
+### Option 1: Skill + Pointer Installation *(Recommended Across Clients)*
+Install both `skills/kmem/SKILL.md` and the idempotent 2-line pointer block for your AI tool:
 
 ```bash
-# Antigravity (~/.gemini/config/rules/kmem.md)
+# Antigravity (~/.gemini/config/skills/kmem/SKILL.md + ~/.gemini/GEMINI.md)
 kmem export-prompt --target antigravity --install
 
-# Claude Code (~/.claude/CLAUDE.md)
+# Claude Code (~/.claude/skills/kmem/SKILL.md + ~/.claude/CLAUDE.md)
 kmem export-prompt --target claude --install
 
-# Cursor (.cursor/rules/kmem.mdc)
+# Codex (~/.codex/skills/kmem/SKILL.md + ~/.codex/AGENTS.md)
+kmem export-prompt --target codex --install
+
+# Cursor (.cursor/skills/kmem/SKILL.md + .cursor/rules/kmem.mdc)
 kmem export-prompt --target cursor --install
 
-# Generic AGENTS.md / Codex / OpenCode (prints to stdout)
-kmem export-prompt --target generic
+# Generic / Repo-local (.agents/skills/kmem/SKILL.md + ./AGENTS.md)
+kmem export-prompt --target project --install
+
+# Inspect raw output without writing files (--format instructions | skill | pointer)
+kmem export-prompt --format skill
+kmem export-prompt --format pointer
 ```
 
 ### Option 2: Optional MCP Server (`kmem-mcp`)
@@ -273,7 +298,7 @@ Example output for `mcp_config.json` / `claude_desktop_config.json`:
 }
 ```
 * **CLI vs MCP Boundary:** MCP exposes only the **10 core runtime/diagnostic tools** to keep agent context lean and prevent untrusted prompt-injection access to bulk exports, model downloads, or config edits. Admin operations (`kmem export`/`import`, `kmem model pull/test/add-http/detect`, `kmem config set`, `kmem mcp-config`) stay strictly CLI-only.
-* **Automatic Manual (`instructions`):** `kmem-mcp` sends usage rules directly in the MCP `initialize` handshake (and exposes prompt `kmem_guide`) so connected agents know how to browse and store knowledge immediately.
+* **Single Source of Truth (`instructions` & Skill):** `kmem-mcp` serves the exact body of [`skills/kmem/SKILL.md`](skills/kmem/SKILL.md) in the MCP `initialize` handshake (and exposes prompt `kmem_guide`) for eager MCP clients, while lazy/deferred MCP clients discover it automatically via the installed `kmem` skill and pointer block.
 * **Exposed MCP Tools (10 tools):**
   * `kmem_ls(prefix="", depth=1)` — Browse one or more hierarchy layers (auto-collapses single-branch chains)
   * `kmem_get(path)` — Read full content or `file_path` for one path or a list of paths in 1 call
@@ -341,11 +366,13 @@ src/kmem/
 ├── vector_index.py    # Pluggable NumpyVectorIndex + optional sqlite-vec ANN backend
 ├── mcp_config.py      # Absolute-path MCP client config generator (`kmem mcp-config`)
 ├── formatter.py       # Compact pipe-delimited output
+├── instructions.py    # Skill/pointer loader & client installer helpers
 ├── cli.py             # Standalone CLI entrypoint (`kmem`)
 ├── mcp_server.py      # Optional stdio MCP wrapper (`kmem-mcp`)
-├── transfer.py        # Portable JSONL / .tar.gz bundle export & conflict-aware import
-└── prompts/
-    └── agent-instructions.md
+└── transfer.py        # Portable JSONL / .tar.gz bundle export & conflict-aware import
+skills/
+└── kmem/
+    └── SKILL.md       # Canonical skill & MCP instructions source of truth
 scripts/
 ├── bench_vectors.py   # Vector scaling benchmark (NumPy vs sqlite-vec)
 └── verify_windows.ps1 # Windows verification script (UTF-8, doctor, MCP)

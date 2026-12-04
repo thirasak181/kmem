@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kmem"
-version = "0.2.0"
+version = "0.2.1"
 description = "100% local, token-efficient, multi-layer general-knowledge RAG with toggleable ONNX vectors and SQLite FTS5"
 readme = "README.md"
 license = { text = "MIT" }
@@ -51,6 +51,9 @@ kmem-mcp = "kmem.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kmem"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/kmem/SKILL.md" = "kmem/prompts/SKILL.md"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

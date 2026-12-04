@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.resources
 from typing import Annotated
 
 try:
@@ -18,30 +17,12 @@ from kmem.formatter import (
     format_search_hits,
     format_status,
 )
+from kmem.instructions import load_instructions_text
 from kmem.model_manager import list_models_status
 from kmem.models import NodeKind, SearchMode
 from kmem.search import KnowledgeService
 from kmem.security import SecurityError, ValidationError
 from kmem.storage import KnowledgeStore
-
-_FALLBACK_INSTRUCTIONS = """Local, hierarchical general-knowledge RAG (kmem).
-- Understand the user first: start with kmem_ls("", depth=2) to map nodes, then batch-read relevant user/ context and current project nodes via kmem_get([...]).
-- Treat user/ entries as task-aware soft guidance, not rigid rules. Analyze the type of work you are doing, apply only what fits, and prioritize current user requests and real workspace/git state over stale memory (refresh with kmem_edit).
-- Check kmem_ls("<prefix>") before kmem_put and prefer kmem_edit to avoid duplicates. Decide how to name and split user/ paths organically by theme or work type rather than fixed buckets; keep projects under projects/<name>/... (NOT user/) and other durable topics at root (max depth 4, lowercase a-z0-9_-).
-- Keep summary <= 120 chars; put details in content. Never store secrets, API keys, tokens, passwords, or .env values.
-- Use kind='inline' for short notes, kind='file_ref' for existing files, kind='image_ref' for image paths + summary.
-- Use kmem_status / kmem_doctor(check_model=False) when unsure of search mode/health. Never call kmem_embed unless requested.
-- Admin operations (export/import, model pull/test/detect, config set, mcp-config) are CLI-only (`kmem ...`)."""
-
-
-def _load_mcp_instructions() -> str:
-    try:
-        res = importlib.resources.files("kmem").joinpath("prompts/agent-instructions.md")
-        if res.is_file():
-            return res.read_text(encoding="utf-8")
-    except (FileNotFoundError, ModuleNotFoundError):
-        pass
-    return _FALLBACK_INSTRUCTIONS
 
 
 def _with_service(fn):
@@ -225,7 +206,7 @@ def create_mcp_server():
             'MCP dependency missing. Install with: pip install "kmem[mcp]"'
         )
 
-    instructions = _load_mcp_instructions()
+    instructions = load_instructions_text()
     mcp = FastMCP(name="kmem", instructions=instructions)
 
     @mcp.tool(name="kmem_ls")
