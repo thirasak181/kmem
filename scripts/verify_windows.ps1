@@ -37,16 +37,18 @@ try {
 
     Write-Host "=== 5. Testing kmem-mcp stdio handshake ==="
     python -c "
-import anyio, sys
+import anyio, os, sys
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 async def run():
-    async with stdio_client(StdioServerParameters(command=sys.executable, args=['-m', 'kmem.mcp_server'])) as (r, w):
-        async with ClientSession(r, w) as s:
-            await s.initialize()
-            tools = await s.list_tools()
-            assert len(tools.tools) == 10, [t.name for t in tools.tools]
-            print('MCP_WIN_OK:', len(tools.tools))
+    env = {**os.environ, 'PYTHONUNBUFFERED': '1', 'PYTHONUTF8': '1'}
+    with anyio.fail_after(30):
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=['-u', '-m', 'kmem.mcp_server'], env=env)) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                tools = await s.list_tools()
+                assert len(tools.tools) == 10, [t.name for t in tools.tools]
+                print('MCP_WIN_OK:', len(tools.tools))
 anyio.run(run)
 "
 

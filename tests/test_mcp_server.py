@@ -76,6 +76,8 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
 
     env = {
         **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1",
         "KMEM_CONFIG_PATH": str(tmp_path / "cfg" / "config.toml"),
         "KMEM_DB_PATH": str(tmp_path / "data" / "knowledge.db"),
         "KMEM_MODELS_DIR": str(tmp_path / "models"),
@@ -84,7 +86,7 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
     async def _run() -> None:
         params = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "kmem.mcp_server"],
+            args=["-u", "-m", "kmem.mcp_server"],
             env=env,
         )
         with open(os.devnull, "w", encoding="utf-8") as devnull:
@@ -189,4 +191,8 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
                     )
                     assert "removed: projects/demo (2)" in rm_res.content[0].text
 
-    anyio.run(_run)
+    async def _timed_run() -> None:
+        with anyio.fail_after(30):
+            await _run()
+
+    anyio.run(_timed_run, backend="asyncio")

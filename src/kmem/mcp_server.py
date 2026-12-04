@@ -435,6 +435,13 @@ def create_mcp_server():
 def main() -> None:
     import sys
 
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", write_through=True)
+            except (OSError, ValueError):
+                pass
+
     try:
         server = create_mcp_server()
     except RuntimeError as exc:
