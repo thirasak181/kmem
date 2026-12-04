@@ -447,6 +447,14 @@ def main() -> None:
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
+    if sys.platform == "win32":
+        # Pre-import numpy before anyio's stdio_server spawns Windows ReadFile
+        # worker threads; dynamic OpenBLAS/_multiarray_umath DLL init can
+        # otherwise deadlock under an active asyncio/anyio stdio loop.
+        try:
+            import numpy  # noqa: F401
+        except Exception:
+            pass
     server.run(transport="stdio")
 
 

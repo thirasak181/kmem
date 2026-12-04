@@ -203,12 +203,7 @@ def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
         "KMEM_MODELS_DIR": str(tmp_path / "models"),
     }
     proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-u",
-            "-c",
-            "import faulthandler, sys; faulthandler.dump_traceback_later(10, file=sys.stderr); from kmem.mcp_server import main; main()",
-        ],
+        [sys.executable, "-u", "-m", "kmem.mcp_server"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
