@@ -70,7 +70,186 @@ def test_mcp_tool_handlers_and_server_registration(
     assert server.instructions and "kmem_ls" in server.instructions
 
 
-def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
+def test_mcp_stdio_end_to_end_handshake_and_tools(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    monkeypatch.setenv("KMEM_CONFIG_PATH", str(tmp_path / "cfg" / "config.toml"))
+    monkeypatch.setenv("KMEM_DB_PATH", str(tmp_path / "data" / "knowledge.db"))
+    monkeypatch.setenv("KMEM_MODELS_DIR", str(tmp_path / "models"))
+
+    async def _run() -> None:
+        server = create_mcp_server()
+        async with create_connected_server_and_client_session(server) as session:
+            init_res = await session.initialize()
+            assert init_res.instructions is not None
+            assert "kmem_ls" in init_res.instructions
+            assert "user/" in init_res.instructions
+
+            tools_res = await session.list_tools()
+            tools_by_name = {t.name: t for t in tools_res.tools}
+            assert set(tools_by_name.keys()) == {
+                "kmem_ls",
+                "kmem_get",
+                "kmem_put",
+                "kmem_edit",
+                "kmem_search",
+                "kmem_rm",
+                "kmem_status",
+                "kmem_embed",
+                "kmem_model_list",
+                "kmem_doctor",
+            }
+
+            # Verify parameter-level rules are embedded in JSON schema
+            put_props = tools_by_name["kmem_put"].inputSchema["properties"]
+            assert "projects/<name>/" in put_props["path"]["description"]
+            assert "<=120 chars" in put_props["summary"]["description"]
+            assert "NOT for saving" in (tools_by_name["kmem_embed"].description or "")
+
+            prompts_res = await session.list_prompts()
+            assert any(p.name == "kmem_guide" for p in prompts_res.prompts)
+
+            await session.call_tool(
+                "kmem_put",
+                {
+                    "path": "projects/demo/overview",
+                    "summary": "Demo project overview",
+                    "kind": "inline",
+                    "content": "Canvas 2D browser game",
+                    "tags": ["game"],
+                },
+            )
+            await session.call_tool(
+                "kmem_put",
+                {
+                    "path": "projects/demo/status",
+                    "summary": "Demo current progress",
+                    "kind": "inline",
+                    "content": "Integer scaling fixed",
+                    "tags": ["scaling"],
+                },
+            )
+
+            ls_res = await session.call_tool("kmem_ls", {"prefix": ""})
+            assert "projects/demo/ (2)" in ls_res.content[0].text
+
+            # Multi-query search in 1 call
+            search_res = await session.call_tool(
+                "kmem_search",
+                {
+                    "query": ["Canvas", "scaling"],
+                    "scope": "projects/demo",
+                    "mode": "fts",
+                },
+            )
+            search_text = search_res.content[0].text
+            assert "projects/demo/overview" in search_text
+            assert "projects/demo/status" in search_text
+
+            # Partial edit via kmem_edit in 1 call
+            edit_res = await session.call_tool(
+                "kmem_edit",
+                {
+                    "path": "projects/demo/status",
+                    "append": "Tested over MCP.",
+                    "add_tags": ["verified"],
+                },
+            )
+            assert "updated: projects/demo/status" in edit_res.content[0].text
+
+            # Multi-path get in 1 call
+            get_res = await session.call_tool(
+                "kmem_get",
+                {"path": ["projects/demo/overview", "projects/demo/status"]},
+            )
+            get_text = get_res.content[0].text
+            assert "Canvas 2D browser game" in get_text
+            assert "Integer scaling fixed" in get_text
+            assert "Tested over MCP." in get_text
+
+            status_res = await session.call_tool("kmem_status", {})
+            assert "nodes: 2" in status_res.content[0].text
+
+            doc_res = await session.call_tool("kmem_doctor", {"check_model": False})
+            assert "FTS5: OK" in doc_res.content[0].text
+
+            # Recursive delete subtree in 1 call
+            rm_res = await session.call_tool(
+                "kmem_rm", {"path": "projects/demo", "recursive": True}
+            )
+            assert "removed: projects/demo (2)" in rm_res.content[0].text
+
+    async def _timed_run() -> None:
+        with anyio.fail_after(15):
+            await _run()
+
+    anyio.run(_timed_run, backend="asyncio")
+
+
+def test_mcp_real_subprocess_stdio_jsonrpc(tmp_path: Path) -> None:
+    import json
+    import subprocess
+
+    env = {
+        **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1",
+        "KMEM_CONFIG_PATH": str(tmp_path / "cfg" / "config.toml"),
+        "KMEM_DB_PATH": str(tmp_path / "data" / "knowledge.db"),
+        "KMEM_MODELS_DIR": str(tmp_path / "models"),
+    }
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "kmem-test", "version": "0.1"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "kmem_doctor", "arguments": {"check_model": False}},
+        },
+    ]
+    payload = "\n".join(json.dumps(req) for req in requests) + "\n"
+    proc = subprocess.run(
+        [sys.executable, "-u", "-m", "kmem.mcp_server"],
+        input=payload,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+        env=env,
+        check=True,
+    )
+    responses = {
+        msg["id"]: msg
+        for line in proc.stdout.splitlines()
+        if line.strip()
+        for msg in [json.loads(line)]
+        if "id" in msg
+    }
+    assert set(responses.keys()) == {1, 2, 3}
+    tool_names = {t["name"] for t in responses[2]["result"]["tools"]}
+    assert "kmem_doctor" in tool_names
+    assert len(tool_names) == 10
+    assert "FTS5: OK" in responses[3]["result"]["content"][0]["text"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="mcp 1.x stdio_client deadlocks on Windows pytest pipes; covered by real subprocess JSON-RPC test",
+)
+def test_mcp_stdio_client_posix(tmp_path: Path) -> None:
     from mcp import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -92,107 +271,12 @@ def test_mcp_stdio_end_to_end_handshake_and_tools(tmp_path: Path) -> None:
         with open(os.devnull, "w", encoding="utf-8") as devnull:
             async with stdio_client(params, errlog=devnull) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
-                    init_res = await session.initialize()
-                    assert init_res.instructions is not None
-                    assert "kmem_ls" in init_res.instructions
-                    assert "user/" in init_res.instructions
-
+                    await session.initialize()
                     tools_res = await session.list_tools()
-                    tools_by_name = {t.name: t for t in tools_res.tools}
-                    assert set(tools_by_name.keys()) == {
-                        "kmem_ls",
-                        "kmem_get",
-                        "kmem_put",
-                        "kmem_edit",
-                        "kmem_search",
-                        "kmem_rm",
-                        "kmem_status",
-                        "kmem_embed",
-                        "kmem_model_list",
-                        "kmem_doctor",
-                    }
-
-                    # Verify parameter-level rules are embedded in JSON schema
-                    put_props = tools_by_name["kmem_put"].inputSchema["properties"]
-                    assert "projects/<name>/" in put_props["path"]["description"]
-                    assert "<=120 chars" in put_props["summary"]["description"]
-                    assert "NOT for saving" in (tools_by_name["kmem_embed"].description or "")
-
-                    prompts_res = await session.list_prompts()
-                    assert any(p.name == "kmem_guide" for p in prompts_res.prompts)
-
-                    await session.call_tool(
-                        "kmem_put",
-                        {
-                            "path": "projects/demo/overview",
-                            "summary": "Demo project overview",
-                            "kind": "inline",
-                            "content": "Canvas 2D browser game",
-                            "tags": ["game"],
-                        },
-                    )
-                    await session.call_tool(
-                        "kmem_put",
-                        {
-                            "path": "projects/demo/status",
-                            "summary": "Demo current progress",
-                            "kind": "inline",
-                            "content": "Integer scaling fixed",
-                            "tags": ["scaling"],
-                        },
-                    )
-
-                    ls_res = await session.call_tool("kmem_ls", {"prefix": ""})
-                    assert "projects/demo/ (2)" in ls_res.content[0].text
-
-                    # Multi-query search in 1 call
-                    search_res = await session.call_tool(
-                        "kmem_search",
-                        {
-                            "query": ["Canvas", "scaling"],
-                            "scope": "projects/demo",
-                            "mode": "fts",
-                        },
-                    )
-                    search_text = search_res.content[0].text
-                    assert "projects/demo/overview" in search_text
-                    assert "projects/demo/status" in search_text
-
-                    # Partial edit via kmem_edit in 1 call
-                    edit_res = await session.call_tool(
-                        "kmem_edit",
-                        {
-                            "path": "projects/demo/status",
-                            "append": "Tested over MCP.",
-                            "add_tags": ["verified"],
-                        },
-                    )
-                    assert "updated: projects/demo/status" in edit_res.content[0].text
-
-                    # Multi-path get in 1 call
-                    get_res = await session.call_tool(
-                        "kmem_get",
-                        {"path": ["projects/demo/overview", "projects/demo/status"]},
-                    )
-                    get_text = get_res.content[0].text
-                    assert "Canvas 2D browser game" in get_text
-                    assert "Integer scaling fixed" in get_text
-                    assert "Tested over MCP." in get_text
-
-                    status_res = await session.call_tool("kmem_status", {})
-                    assert "nodes: 2" in status_res.content[0].text
-
-                    doc_res = await session.call_tool("kmem_doctor", {"check_model": False})
-                    assert "FTS5: OK" in doc_res.content[0].text
-
-                    # Recursive delete subtree in 1 call
-                    rm_res = await session.call_tool(
-                        "kmem_rm", {"path": "projects/demo", "recursive": True}
-                    )
-                    assert "removed: projects/demo (2)" in rm_res.content[0].text
+                    assert len(tools_res.tools) == 10
 
     async def _timed_run() -> None:
-        with anyio.fail_after(30):
+        with anyio.fail_after(15):
             await _run()
 
     anyio.run(_timed_run, backend="asyncio")

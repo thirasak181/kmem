@@ -37,19 +37,22 @@ try {
 
     Write-Host "=== 5. Testing kmem-mcp stdio handshake ==="
     python -c "
-import anyio, os, sys
-from mcp import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
-async def run():
-    env = {**os.environ, 'PYTHONUNBUFFERED': '1', 'PYTHONUTF8': '1'}
-    with anyio.fail_after(30):
-        async with stdio_client(StdioServerParameters(command=sys.executable, args=['-u', '-m', 'kmem.mcp_server'], env=env)) as (r, w):
-            async with ClientSession(r, w) as s:
-                await s.initialize()
-                tools = await s.list_tools()
-                assert len(tools.tools) == 10, [t.name for t in tools.tools]
-                print('MCP_WIN_OK:', len(tools.tools))
-anyio.run(run)
+import json, os, subprocess, sys
+env = {**os.environ, 'PYTHONUNBUFFERED': '1', 'PYTHONUTF8': '1'}
+reqs = [
+    {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'win-verify', 'version': '0.1'}}},
+    {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+    {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+    {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'kmem_doctor', 'arguments': {'check_model': False}}},
+]
+payload = '\n'.join(json.dumps(r) for r in reqs) + '\n'
+res = subprocess.run([sys.executable, '-u', '-m', 'kmem.mcp_server'], input=payload, capture_output=True, text=True, encoding='utf-8', timeout=20, env=env)
+assert res.returncode == 0, res.stderr
+msgs = {m.get('id'): m for line in res.stdout.splitlines() if line.strip() for m in [json.loads(line)] if 'id' in m}
+tools = [t['name'] for t in msgs[2]['result']['tools']]
+assert len(tools) == 10 and 'kmem_doctor' in tools, tools
+assert 'FTS5: OK' in msgs[3]['result']['content'][0]['text'], msgs[3]
+print('MCP_WIN_OK:', len(tools))
 "
 
     if ($ModelsDir) {
